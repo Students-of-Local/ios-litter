@@ -621,7 +621,7 @@ async fn connect_bridge_runtime_via_ssh(
                 .await
                 .map_err(|error| SshBridgeError::BridgeStartupFailed(error.to_string()))?
         }
-        "pi" | "omp" | crate::local_studio::RUNTIME_KIND => {
+        "pi" | "omp" | "eukhe" | crate::local_studio::RUNTIME_KIND => {
             let local_studio_runtime = if kind == crate::local_studio::RUNTIME_KIND {
                 Some(
                     crate::local_studio::resolve_runtime(&ssh, shell)
@@ -643,10 +643,10 @@ async fn connect_bridge_runtime_via_ssh(
                         &ssh,
                         shell,
                         &cli_candidates(
-                            if kind == "omp" {
-                                &["omp"]
-                            } else {
-                                &["pi-coding-agent", "pi"]
+                            match kind.as_str() {
+                                "omp" => &["omp"],
+                                "eukhe" => &["eukhe"],
+                                _ => &["pi-coding-agent", "pi"],
                             },
                             bin_override.as_deref(),
                         ),
@@ -660,11 +660,22 @@ async fn connect_bridge_runtime_via_ssh(
             } else {
                 None
             };
-            let agent_dir = omp_agent_dir.as_deref().or_else(|| {
-                local_studio_runtime
-                    .as_ref()
-                    .map(|runtime| runtime.agent_dir.as_str())
-            });
+            // Eukhe keeps its durable sessions under `~/.eukhe`; the scan
+            // is best-effort hydration, so an unresolvable home only means
+            // no pre-existing sessions are listed.
+            let eukhe_agent_dir = if kind == "eukhe" {
+                resolve_eukhe_agent_dir(&ssh, shell).await
+            } else {
+                None
+            };
+            let agent_dir = omp_agent_dir
+                .as_deref()
+                .or_else(|| {
+                    local_studio_runtime
+                        .as_ref()
+                        .map(|runtime| runtime.agent_dir.as_str())
+                })
+                .or(eukhe_agent_dir.as_deref());
             let pi_launcher: Arc<dyn ProcessLauncher> = match local_studio_runtime.as_ref() {
                 Some(runtime) => crate::local_studio::launcher(Arc::clone(&launcher), runtime),
                 None if kind == "omp" => Arc::new(OmpLauncher {
@@ -998,6 +1009,19 @@ async fn resolve_omp_agent_dir_uncached(
         ));
     }
     Ok(directory)
+}
+
+/// Best-effort eukhe home (`~/.eukhe`) for the pi-style session scan.
+/// `None` when it cannot be resolved: the scan then runs without a
+/// prefix and hydration stays empty instead of failing the connect —
+/// a fresh host that has never run eukhe has no directory yet.
+async fn resolve_eukhe_agent_dir(ssh: &SshClient, shell: RemoteShell) -> Option<String> {
+    let result = ssh
+        .exec_shell("printf '%s/.eukhe\\n' \"$HOME\"", shell)
+        .await
+        .ok()?;
+    let directory = result.stdout.trim().to_string();
+    (result.exit_code == 0 && directory.starts_with('/')).then_some(directory)
 }
 
 async fn resolve_remote_cli(
@@ -1547,6 +1571,7 @@ mod agent_registration_tests {
             "claude\t/usr/local/bin/claude\n",
             "pi\t/usr/local/bin/pi-coding-agent\n",
             "omp\t/usr/local/bin/omp\n",
+            "eukhe\t/usr/local/bin/eukhe\n",
             "opencode\t\n",
             "codex\t/usr/local/bin/codex\n",
         ));
@@ -1556,7 +1581,7 @@ mod agent_registration_tests {
             .collect::<Vec<_>>();
         assert_eq!(
             kinds,
-            vec!["local-studio", "claude", "pi", "omp", "opencode", "codex"]
+            vec!["local-studio", "claude", "pi", "omp", "eukhe", "opencode", "codex"]
         );
         assert_eq!(
             agents

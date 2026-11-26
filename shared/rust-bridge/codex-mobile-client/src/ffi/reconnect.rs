@@ -68,9 +68,12 @@ fn server_counts_as_connected_for_reconnect(
 }
 
 fn server_supports_account_probe(server: &crate::store::snapshot::ServerSnapshot) -> bool {
+    // Local Studio controller-hosted runtimes (the bundled Pi runtime and
+    // eukhe) expose no account surface; probing would only produce errors.
+    // Revisit when the host bridge ships an account/usage surface.
     !matches!(
         server.agent_runtimes.as_slice(),
-        [runtime] if runtime.kind == "local-studio"
+        [runtime] if crate::local_studio::is_controller_runtime(&runtime.kind)
     )
 }
 
@@ -723,6 +726,10 @@ mod tests {
             display_name: "Local Studio".to_string(),
             available: true,
         }];
+        assert!(!server_supports_account_probe(&local_studio));
+
+        local_studio.agent_runtimes[0].kind = "eukhe".to_string();
+        local_studio.agent_runtimes[0].name = "eukhe".to_string();
         assert!(!server_supports_account_probe(&local_studio));
 
         local_studio.agent_runtimes[0].kind = "codex".to_string();

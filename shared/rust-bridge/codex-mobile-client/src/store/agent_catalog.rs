@@ -217,6 +217,24 @@ pub const CATALOG: &[AgentCatalogEntry] = &[
         probe_commands: &["omp"],
     },
     AgentCatalogEntry {
+        name: "eukhe",
+        display_name: "Eukhe",
+        title: Some("Eukhe"),
+        is_beta: true,
+        sort_order: 2,
+        description: "Eukhe coding agent (Pi-family runtime). Needs the `eukhe` CLI on the host, or a Local Studio controller that fronts it.",
+        requirement: "install the `eukhe` CLI on the host",
+        aliases: &[],
+        locks_reasoning_effort_after_activity: false,
+        visible_modes: None,
+        uses_direct_codex_port: false,
+        supports_thread_permission_overrides: false,
+        reports_effective_thread_permissions: false,
+        reach: AgentReach::SshBridgeAndPairing,
+        probe_style: ProbeStyle::Path,
+        probe_commands: &["eukhe"],
+    },
+    AgentCatalogEntry {
         name: "amp",
         display_name: "Amp",
         title: Some("Amp"),
@@ -368,14 +386,14 @@ pub const CATALOG: &[AgentCatalogEntry] = &[
 /// stable; [`tests::ssh_bridge_orders_match_catalog`] asserts it stays
 /// in sync with the `reach` flags.
 pub const SSH_BRIDGE_PROBE_ORDER: &[&str] =
-    &["local-studio", "claude", "pi", "omp", "opencode", "codex"];
+    &["local-studio", "claude", "pi", "omp", "eukhe", "opencode", "codex"];
 
 /// Same set, in the order automatic reconnect prefers when a saved
 /// server did not record which runtimes it had. Claude leads because
 /// it is the most common SSH-bootstrap target; Local Studio trails
 /// because it is only present on hosts running the desktop app.
 pub const SSH_BRIDGE_RECONNECT_ORDER: &[&str] =
-    &["claude", "pi", "omp", "opencode", "codex", "local-studio"];
+    &["claude", "pi", "omp", "eukhe", "opencode", "codex", "local-studio"];
 
 /// Resolve any spelling of an agent id — canonical name, manifest
 /// alias, or an alleycat `name`/`display_name` pair — to its catalog

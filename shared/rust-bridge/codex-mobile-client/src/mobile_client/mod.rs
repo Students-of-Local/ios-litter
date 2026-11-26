@@ -752,7 +752,7 @@ fn alleycat_agent_is_requested(
     agent_name: &str,
 ) -> bool {
     if local_studio_controller {
-        return agent_name == "local-studio";
+        return crate::local_studio::is_controller_runtime(agent_name);
     }
     selected_agent_names.is_empty() || selected_agent_names.contains(agent_name)
 }
@@ -776,7 +776,7 @@ fn merge_alleycat_agent_inventory(
 fn alleycat_controller_inventory_ready(inventory: &[AlleycatAgentInfo]) -> bool {
     inventory
         .iter()
-        .any(|agent| agent.available && agent.name == "local-studio")
+        .any(|agent| agent.available && crate::local_studio::is_controller_runtime(&agent.name))
 }
 
 fn alleycat_inventory_refresh_delays(wait_for_registration: bool) -> &'static [u64] {
@@ -1173,16 +1173,17 @@ impl MobileClient {
             }
         }
 
-        if self
+        let single_controller_runtime = self
             .app_store
             .snapshot()
             .servers
             .get(server_id)
-            .is_some_and(|server| {
-                server.agent_runtimes.len() == 1 && server.agent_runtimes[0].kind == "local-studio"
+            .and_then(|server| {
+                (server.agent_runtimes.len() == 1).then(|| server.agent_runtimes[0].kind.clone())
             })
-        {
-            return "local-studio".to_string();
+            .filter(|kind| crate::local_studio::is_controller_runtime(kind));
+        if let Some(runtime_kind) = single_controller_runtime {
+            return runtime_kind;
         }
 
         "codex".to_string()
@@ -1282,7 +1283,8 @@ impl MobileClient {
         }
         let supports_permission_overrides =
             self.runtime_supports_thread_permission_overrides(&runtime_kind);
-        let defaults_to_full_access = runtime_kind == "pi" || runtime_kind == "local-studio";
+        let defaults_to_full_access =
+            matches!(runtime_kind.as_str(), "pi" | "local-studio" | "eukhe");
         match request {
             upstream::ClientRequest::ThreadStart { params, .. } => {
                 self.normalize_thread_model_for_runtime(
@@ -1900,7 +1902,7 @@ impl MobileClient {
     }
 
     fn runtime_supports_thread_permission_overrides(&self, runtime_kind: &str) -> bool {
-        if matches!(runtime_kind, "pi" | "local-studio") {
+        if matches!(runtime_kind, "pi" | "local-studio" | "eukhe") {
             return false;
         }
         self.agent_metadata
@@ -1932,7 +1934,10 @@ impl MobileClient {
             .map(|name| name.trim().to_string())
             .filter(|name| !name.is_empty())
             .collect::<Vec<_>>();
-        let selected_agent_intent = if local_studio_controller {
+        // A controller-paired server defaults to the bundled Pi runtime
+        // when the user did not name a hosted agent; an explicit pick
+        // (e.g. eukhe) is kept as the saved intent.
+        let selected_agent_intent = if local_studio_controller && selected_agent_names.is_empty() {
             "local-studio".to_string()
         } else {
             selected_agent_names.join(",")

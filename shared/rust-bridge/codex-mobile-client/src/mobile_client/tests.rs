@@ -417,6 +417,28 @@ mod mobile_client_tests {
     }
 
     #[test]
+    fn thread_start_runtime_uses_sole_controller_hosted_runtime() {
+        let client = MobileClient::new();
+        client
+            .app_store
+            .upsert_server(&make_server_config("srv"), ServerHealthSnapshot::Connected);
+        client.app_store.update_server_agent_runtimes(
+            "srv",
+            vec![AgentRuntimeInfo {
+                kind: "eukhe".to_string(),
+                name: "eukhe".to_string(),
+                display_name: "Eukhe".to_string(),
+                available: true,
+            }],
+        );
+
+        assert_eq!(
+            client.runtime_for_thread_start("srv", None, None),
+            "eukhe".to_string()
+        );
+    }
+
+    #[test]
     fn thread_start_runtime_explicit_agent_wins_over_duplicate_model() {
         let client = MobileClient::new();
         client
@@ -559,6 +581,7 @@ mod mobile_client_tests {
             &all_agents,
             "local-studio"
         ));
+        assert!(alleycat_agent_is_requested(true, &all_agents, "eukhe"));
         assert!(!alleycat_agent_is_requested(true, &all_agents, "codex"));
         assert!(!alleycat_agent_is_requested(true, &all_agents, "pi"));
         assert!(alleycat_agent_is_requested(
@@ -645,12 +668,16 @@ mod mobile_client_tests {
             agent("codex", true),
             agent("local-studio", true)
         ]));
+        // A controller fronting eukhe is ready once eukhe registers, even
+        // before its bundled Pi runtime does.
+        assert!(alleycat_controller_inventory_ready(&[agent("eukhe", true)]));
+        assert!(!alleycat_controller_inventory_ready(&[agent("eukhe", false)]));
     }
 
     #[test]
     fn pi_runtimes_always_use_full_access_without_approvals() {
         let client = MobileClient::new();
-        for runtime in ["pi", "local-studio"] {
+        for runtime in ["pi", "local-studio", "eukhe"] {
             let mut requests = vec![
                 upstream::ClientRequest::ThreadStart {
                     request_id: upstream::RequestId::Integer(1),

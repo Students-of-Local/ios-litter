@@ -167,11 +167,11 @@ fn dedupe_agent_runtimes(runtimes: Vec<AgentRuntimeInfo>) -> Vec<AgentRuntimeInf
 
 pub struct AppStoreReducer {
     snapshot: RwLock<AppSnapshot>,
-    /// Local Studio notifications can arrive before the asynchronous store
-    /// listener has inserted their thread. Preserve that transport-owned
-    /// identity until the first snapshot lands instead of defaulting the new
-    /// thread to Codex.
-    pending_local_studio_thread_routes: RwLock<HashSet<ThreadKey>>,
+    /// Controller-hosted (Local Studio / eukhe) notifications can arrive
+    /// before the asynchronous store listener has inserted their thread.
+    /// Preserve that transport-owned runtime kind until the first snapshot
+    /// lands instead of defaulting the new thread to Codex.
+    pending_controller_thread_routes: RwLock<HashMap<ThreadKey, AgentRuntimeKind>>,
     last_thread_state_updates: RwLock<
         HashMap<
             ThreadKey,
@@ -266,7 +266,7 @@ impl AppStoreReducer {
         let (updates_tx, _) = broadcast::channel(1024);
         Self {
             snapshot: RwLock::new(AppSnapshot::default()),
-            pending_local_studio_thread_routes: RwLock::new(HashSet::new()),
+            pending_controller_thread_routes: RwLock::new(HashMap::new()),
             last_thread_state_updates: RwLock::new(HashMap::new()),
             last_thread_item_upserts: RwLock::new(HashMap::new()),
             agent_directory_memo: RwLock::new(None),
@@ -522,7 +522,7 @@ impl AppStoreReducer {
                 let keep = key.server_id != server_id
                     || incoming_ids.contains(&key.thread_id)
                     || active_thread_key.as_ref() == Some(key)
-                    || thread.agent_runtime_kind == "local-studio"
+                    || crate::local_studio::is_controller_runtime(&thread.agent_runtime_kind)
                     || Self::keep_thread_absent_from_incoming_page(thread);
                 if !keep {
                     removed_thread_keys.push(key.clone());
@@ -556,7 +556,7 @@ impl AppStoreReducer {
                         updated_thread_keys.push(key.clone());
                     }
                     if entry.agent_runtime_kind != runtime_kind
-                        && entry.agent_runtime_kind != "local-studio"
+                        && !crate::local_studio::is_controller_runtime(&entry.agent_runtime_kind)
                     {
                         entry.agent_runtime_kind = runtime_kind.clone();
                         updated_thread_keys.push(key);
@@ -722,7 +722,7 @@ impl AppStoreReducer {
                 let keep = key.server_id != server_id
                     || incoming_ids.contains(&key.thread_id)
                     || active_thread_key.as_ref() == Some(key)
-                    || thread.agent_runtime_kind == "local-studio"
+                    || crate::local_studio::is_controller_runtime(&thread.agent_runtime_kind)
                     || Self::keep_thread_absent_from_incoming_page(thread);
                 if !keep {
                     removed_thread_keys.push(key.clone());
@@ -849,13 +849,13 @@ impl AppStoreReducer {
     /// lock and is responsible for emitting the update.
     fn merge_thread_snapshot_locked(&self, snapshot: &mut AppSnapshot, mut thread: ThreadSnapshot) {
         let key = thread.key.clone();
-        if self
-            .pending_local_studio_thread_routes
+        if let Some(pending_kind) = self
+            .pending_controller_thread_routes
             .write()
-            .expect("pending Local Studio route lock poisoned")
+            .expect("pending controller route lock poisoned")
             .remove(&key)
         {
-            thread.agent_runtime_kind = "local-studio".to_string();
+            thread.agent_runtime_kind = pending_kind;
         }
         // Borrowed, not cloned: `thread` is a local, so the existing
         // entry can be read in place. Cloning it here duplicated every
@@ -1560,17 +1560,17 @@ impl AppStoreReducer {
         let changed = {
             let mut snapshot = self.write_snapshot();
             let Some(thread) = snapshot.threads.get_mut(key) else {
-                if runtime_kind == "local-studio" {
-                    self.pending_local_studio_thread_routes
+                if crate::local_studio::is_controller_runtime(&runtime_kind) {
+                    self.pending_controller_thread_routes
                         .write()
-                        .expect("pending Local Studio route lock poisoned")
-                        .insert(key.clone());
+                        .expect("pending controller route lock poisoned")
+                        .insert(key.clone(), runtime_kind.clone());
                 }
                 return;
             };
-            self.pending_local_studio_thread_routes
+            self.pending_controller_thread_routes
                 .write()
-                .expect("pending Local Studio route lock poisoned")
+                .expect("pending controller route lock poisoned")
                 .remove(key);
             if thread.agent_runtime_kind == runtime_kind {
                 false
@@ -2506,18 +2506,18 @@ impl AppStoreReducer {
     {
         let inserted = {
             let mut snapshot = self.write_snapshot();
-            let pending_local_studio_route = self
-                .pending_local_studio_thread_routes
+            let pending_controller_kind = self
+                .pending_controller_thread_routes
                 .write()
-                .expect("pending Local Studio route lock poisoned")
+                .expect("pending controller route lock poisoned")
                 .remove(&key);
             let inserted = !snapshot.threads.contains_key(&key);
             let thread = snapshot
                 .threads
                 .entry(key.clone())
                 .or_insert_with(|| ThreadSnapshot::from_info(&key.server_id, info.clone()));
-            if pending_local_studio_route {
-                thread.agent_runtime_kind = "local-studio".to_string();
+            if let Some(pending_kind) = pending_controller_kind {
+                thread.agent_runtime_kind = pending_kind;
             }
             thread.info.id = info.id;
             if info.title.is_some() {
@@ -4323,6 +4323,23 @@ mod tests {
         assert_eq!(
             reducer.thread_snapshot(&key).unwrap().agent_runtime_kind,
             "local-studio"
+        );
+    }
+
+    #[test]
+    fn pending_controller_route_keeps_eukhe_runtime_kind() {
+        let reducer = AppStoreReducer::new();
+        let key = ThreadKey {
+            server_id: "alleycat:local-studio:controller".to_string(),
+            thread_id: "thread-1".to_string(),
+        };
+
+        reducer.set_thread_agent_runtime(&key, "eukhe".to_string());
+        reducer.upsert_or_merge_thread(key.clone(), make_thread_info("thread-1"), |_| {});
+
+        assert_eq!(
+            reducer.thread_snapshot(&key).unwrap().agent_runtime_kind,
+            "eukhe"
         );
     }
 

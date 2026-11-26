@@ -8,6 +8,19 @@ use crate::ssh::{PROFILE_INIT, RemoteShell, SshClient, SshError};
 
 pub(crate) const RUNTIME_KIND: &str = "local-studio";
 
+/// Runtime kinds the Local Studio controller can host and advertise on
+/// the alleycat wire: its bundled Pi runtime plus the coding agents it
+/// fronts (eukhe runs behind the same controller). A controller
+/// advertising any of these routes like the Local Studio controller —
+/// forced runtime, inventory wait, dial retries — and their
+/// server-created threads adopt through the same additive-only path.
+/// Today each hosted agent name is also its canonical runtime kind.
+pub(crate) const CONTROLLER_RUNTIME_KINDS: &[&str] = &[RUNTIME_KIND, "eukhe"];
+
+pub(crate) fn is_controller_runtime(kind: &str) -> bool {
+    CONTROLLER_RUNTIME_KINDS.contains(&kind)
+}
+
 const FIND_AGENT_DIR: &str = r#"find_local_studio_agent_dir() {
   for candidate in \
     "${LOCAL_STUDIO_DATA_DIR:+$LOCAL_STUDIO_DATA_DIR/pi-agent}" \

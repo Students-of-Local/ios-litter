@@ -1175,7 +1175,7 @@ fn note_notification_runtime(
         server_id: server_id.to_string(),
         thread_id,
     };
-    if runtime_kind == "local-studio"
+    if crate::local_studio::is_controller_runtime(&runtime_kind)
         && !matches!(notification, upstream::ServerNotification::ThreadStarted(_))
         && app_store.thread_snapshot(&key).is_none()
     {

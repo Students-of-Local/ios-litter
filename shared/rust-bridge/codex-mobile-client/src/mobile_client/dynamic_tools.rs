@@ -8,8 +8,11 @@ pub(super) struct DynamicToolSessionTarget {
     config: ServerConfig,
 }
 
-fn local_studio_only_runtime(runtime_kinds: &[AgentRuntimeKind]) -> Option<AgentRuntimeKind> {
-    (runtime_kinds == ["local-studio".to_string()]).then(|| "local-studio".to_string())
+fn controller_only_runtime(runtime_kinds: &[AgentRuntimeKind]) -> Option<AgentRuntimeKind> {
+    let [single] = runtime_kinds else {
+        return None;
+    };
+    crate::local_studio::is_controller_runtime(single).then(|| single.clone())
 }
 
 fn reconcile_list_sessions_page(
@@ -18,16 +21,12 @@ fn reconcile_list_sessions_page(
     runtime_kinds: &[AgentRuntimeKind],
     threads: &[ThreadInfo],
 ) {
-    if local_studio_only_runtime(runtime_kinds).is_some() {
+    if let Some(runtime_kind) = controller_only_runtime(runtime_kinds) {
         // list_sessions is intentionally capped to a single page. Local Studio
         // session inventory is durable and additive here: a partial tool result
         // must neither delete older sessions nor relabel the visible page as
         // Codex. Explicit thread/archive remains the removal signal.
-        app_store.upsert_thread_list_page_for_runtime(
-            server_id,
-            "local-studio".to_string(),
-            threads,
-        );
+        app_store.upsert_thread_list_page_for_runtime(server_id, runtime_kind, threads);
     } else {
         app_store.sync_thread_list(server_id, threads);
     }
@@ -279,7 +278,7 @@ pub(super) async fn list_sessions_tool_output(
         let runtime_kinds = target.session.runtime_kinds();
         let response = dynamic_tool_request_typed::<upstream::ThreadListResponse, _>(
             &target.session,
-            local_studio_only_runtime(&runtime_kinds),
+            controller_only_runtime(&runtime_kinds),
             "thread/list",
             &upstream::ThreadListParams {
                 cursor: None,
@@ -474,6 +473,28 @@ mod local_studio_tests {
         assert!(snapshot.threads.values().all(|thread| {
             thread.key.server_id != "local-studio-server"
                 || thread.agent_runtime_kind == "local-studio"
+        }));
+    }
+
+    #[test]
+    fn eukhe_tool_page_is_additive_and_keeps_runtime_identity() {
+        let store = AppStoreReducer::new();
+        let mut older = ThreadSnapshot::from_info("controller-server", thread("older"));
+        older.agent_runtime_kind = "eukhe".to_string();
+        store.upsert_thread_snapshot(older);
+
+        reconcile_list_sessions_page(
+            &store,
+            "controller-server",
+            &["eukhe".to_string()],
+            &[thread("newer")],
+        );
+
+        let snapshot = store.snapshot();
+        assert_eq!(snapshot.threads.len(), 2);
+        assert!(snapshot.threads.values().all(|thread| {
+            thread.key.server_id != "controller-server"
+                || thread.agent_runtime_kind == "eukhe"
         }));
     }
 
