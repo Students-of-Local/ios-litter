@@ -2517,3 +2517,410 @@ mod tests {
         // No panic = success.
     }
 }
+
+/// Wire-compat fixtures for the local-studio fork's controller adapter.
+///
+/// Every frame below is the exact JSON the adapter sends on the alleycat
+/// stream (generated effect-codex-app-server shapes, camelCase fields).
+/// If a frame stops decoding, the phone stops seeing turns: fix the
+/// client or the adapter — never let the two drift silently.
+#[cfg(test)]
+mod ls_bridge_wire_compat {
+    use super::*;
+    use codex_app_server_protocol::{self as proto};
+    use serde_json::json;
+
+    const SERVER: &str = "alleycat:local-studio:controller";
+
+    fn decode_notification(frame: serde_json::Value) -> ServerNotification {
+        serde_json::from_value(frame).expect("ls-bridge frame must decode into ServerNotification")
+    }
+
+    fn decode_request(frame: serde_json::Value) -> ServerRequest {
+        serde_json::from_value(frame).expect("ls-bridge request must decode into ServerRequest")
+    }
+
+    /// Notification routed for this thread, decoded and dispatched.
+    fn notify(frame: serde_json::Value) -> Option<UiEvent> {
+        let notification = decode_notification(frame);
+        let proc = EventProcessor::new();
+        let mut rx = proc.subscribe();
+        proc.process_notification(SERVER, "local-studio".to_string(), &notification);
+        rx.try_recv().ok()
+    }
+
+    /// Server request decoded and dispatched to the prompt path.
+    fn request(frame: serde_json::Value) -> Option<UiEvent> {
+        let request = decode_request(frame);
+        let proc = EventProcessor::new();
+        let mut rx = proc.subscribe();
+        proc.process_server_request(SERVER, &request);
+        rx.try_recv().ok()
+    }
+
+    fn ls_thread(id: &str) -> serde_json::Value {
+        json!({
+            "id": id,
+            "sessionId": format!("session-{id}"),
+            "preview": "",
+            "ephemeral": false,
+            "modelProvider": "eukhe",
+            "createdAt": 1_760_000_000_000i64,
+            "updatedAt": 1_760_000_000_000i64,
+            "status": {"type": "idle"},
+            "cwd": "/tmp/project",
+            "cliVersion": "0.0.0",
+            "source": "appServer",
+            "turns": [],
+        })
+    }
+
+    fn ls_turn(id: &str, status: &str) -> serde_json::Value {
+        json!({
+            "id": id,
+            "items": [],
+            "status": status,
+            "error": null,
+            "startedAt": null,
+            "completedAt": null,
+            "durationMs": null,
+        })
+    }
+
+    #[test]
+    fn thread_started_decodes_and_routes() {
+        let event = notify(json!({
+            "method": "thread/started",
+            "params": {"thread": ls_thread("thr_eukhe")},
+        }))
+        .expect("thread/started must emit an event");
+        let UiEvent::ThreadStarted { key, .. } = event else {
+            panic!("unexpected event: {event:?}");
+        };
+        assert_eq!(key.thread_id, "thr_eukhe");
+    }
+
+    #[test]
+    fn turn_lifecycle_decodes_with_interrupted_status() {
+        let started = notify(json!({
+            "method": "turn/started",
+            "params": {"threadId": "thr_eukhe", "turn": ls_turn("turn_1", "inProgress")},
+        }))
+        .expect("turn/started must emit");
+        let UiEvent::TurnStarted { turn_id, .. } = started else {
+            panic!("unexpected event: {started:?}");
+        };
+        assert_eq!(turn_id, "turn_1");
+
+        // Interrupts close via turn/completed with status "interrupted".
+        let completed = notify(json!({
+            "method": "turn/completed",
+            "params": {"threadId": "thr_eukhe", "turn": ls_turn("turn_1", "interrupted")},
+        }))
+        .expect("turn/completed must emit");
+        let UiEvent::TurnCompleted { turn_id, error, .. } = completed else {
+            panic!("unexpected event: {completed:?}");
+        };
+        assert_eq!(turn_id, "turn_1");
+        assert!(error.is_none());
+    }
+
+    #[test]
+    fn streaming_deltas_decode_and_route() {
+        let agent_message = notify(json!({
+            "method": "item/agentMessage/delta",
+            "params": {"threadId": "thr_1", "turnId": "turn_1", "itemId": "msg_1", "delta": "hel"},
+        }))
+        .expect("agentMessage delta must emit");
+        let UiEvent::MessageDelta { key, item_id, delta } = agent_message else {
+            panic!("unexpected event: {agent_message:?}");
+        };
+        assert_eq!(key.thread_id, "thr_1");
+        assert_eq!((item_id.as_str(), delta.as_str()), ("msg_1", "hel"));
+
+        let reasoning_text = notify(json!({
+            "method": "item/reasoning/textDelta",
+            "params": {"threadId": "thr_1", "turnId": "turn_1", "itemId": "r_1", "contentIndex": 0, "delta": "thin"},
+        }))
+        .expect("reasoning textDelta must emit");
+        assert!(matches!(reasoning_text, UiEvent::ReasoningDelta { .. }));
+
+        let reasoning_summary = notify(json!({
+            "method": "item/reasoning/summaryTextDelta",
+            "params": {"threadId": "thr_1", "turnId": "turn_1", "itemId": "r_1", "summaryIndex": 0, "delta": "sum"},
+        }))
+        .expect("reasoning summaryTextDelta must emit");
+        assert!(matches!(reasoning_summary, UiEvent::ReasoningDelta { .. }));
+
+        let plan = notify(json!({
+            "method": "item/plan/delta",
+            "params": {"threadId": "thr_1", "turnId": "turn_1", "itemId": "p_1", "delta": "1. do"},
+        }))
+        .expect("plan delta must emit");
+        assert!(matches!(plan, UiEvent::PlanDelta { .. }));
+
+        let command_output = notify(json!({
+            "method": "item/commandExecution/outputDelta",
+            "params": {"threadId": "thr_1", "turnId": "turn_1", "itemId": "c_1", "delta": "out"},
+        }))
+        .expect("commandExecution outputDelta must emit");
+        assert!(matches!(command_output, UiEvent::CommandOutputDelta { .. }));
+
+        let file_change_output = notify(json!({
+            "method": "item/fileChange/outputDelta",
+            "params": {"threadId": "thr_1", "turnId": "turn_1", "itemId": "f_1", "delta": "+fn"},
+        }))
+        .expect("fileChange outputDelta must emit");
+        assert!(matches!(file_change_output, UiEvent::CommandOutputDelta { .. }));
+    }
+
+    #[test]
+    fn item_lifecycle_decodes_adapted_item_shapes() {
+        let command = notify(json!({
+            "method": "item/completed",
+            "params": {
+                "threadId": "thr_1",
+                "turnId": "turn_1",
+                "completedAtMs": 1_760_000_001_000i64,
+                "item": {
+                    "type": "commandExecution",
+                    "id": "c_1",
+                    "command": "cargo test -q",
+                    "cwd": "/tmp/project",
+                    "status": "completed",
+                    "commandActions": [],
+                    "aggregatedOutput": "ok",
+                    "exitCode": 0,
+                    "durationMs": 1200,
+                },
+            },
+        }))
+        .expect("commandExecution item/completed must emit");
+        let UiEvent::ItemCompleted { notification, .. } = command else {
+            panic!("unexpected event: {command:?}");
+        };
+        let proto::ThreadItem::CommandExecution {
+            command,
+            aggregated_output,
+            exit_code,
+            duration_ms,
+            command_actions,
+            ..
+        } = &notification.item
+        else {
+            panic!("expected commandExecution item, got {:?}", notification.item);
+        };
+        assert_eq!(command, "cargo test -q");
+        assert_eq!(aggregated_output.as_deref(), Some("ok"));
+        assert_eq!(*exit_code, Some(0));
+        assert_eq!(*duration_ms, Some(1200));
+        assert!(command_actions.is_empty(), "adapter always sends []");
+
+        let reasoning = notify(json!({
+            "method": "item/completed",
+            "params": {
+                "threadId": "thr_1",
+                "turnId": "turn_1",
+                "completedAtMs": 1_760_000_001_000i64,
+                "item": {"type": "reasoning", "id": "r_1", "summary": ["looked at the tests"]},
+            },
+        }))
+        .expect("reasoning item/completed must emit");
+        let UiEvent::ItemCompleted { notification, .. } = reasoning else {
+            panic!("unexpected event: {reasoning:?}");
+        };
+        let proto::ThreadItem::Reasoning { summary, .. } = &notification.item else {
+            panic!("expected reasoning item, got {:?}", notification.item);
+        };
+        assert_eq!(summary, &["looked at the tests".to_string()]);
+
+        let mcp = notify(json!({
+            "method": "item/completed",
+            "params": {
+                "threadId": "thr_1",
+                "turnId": "turn_1",
+                "completedAtMs": 1_760_000_001_000i64,
+                "item": {
+                    "type": "mcpToolCall",
+                    "id": "m_1",
+                    "server": "fs",
+                    "tool": "read",
+                    "status": "completed",
+                    "arguments": {"path": "/tmp/project/README.md"},
+                },
+            },
+        }))
+        .expect("mcpToolCall item/completed must emit");
+        let UiEvent::ItemCompleted { notification, .. } = mcp else {
+            panic!("unexpected event: {mcp:?}");
+        };
+        let proto::ThreadItem::McpToolCall { server, tool, .. } = &notification.item else {
+            panic!("expected mcpToolCall item, got {:?}", notification.item);
+        };
+        assert_eq!((server.as_str(), tool.as_str()), ("fs", "read"));
+
+        let file_change = notify(json!({
+            "method": "item/completed",
+            "params": {
+                "threadId": "thr_1",
+                "turnId": "turn_1",
+                "completedAtMs": 1_760_000_001_000i64,
+                "item": {
+                    "type": "fileChange",
+                    "id": "f_1",
+                    "status": "completed",
+                    "changes": [
+                        {"path": "/tmp/project/src/lib.rs", "kind": {"type": "update", "movePath": null}, "diff": "+pub fn f() {}"},
+                    ],
+                },
+            },
+        }))
+        .expect("fileChange item/completed must emit");
+        let UiEvent::ItemCompleted { notification, .. } = file_change else {
+            panic!("unexpected event: {file_change:?}");
+        };
+        let proto::ThreadItem::FileChange { changes, .. } = &notification.item else {
+            panic!("expected fileChange item, got {:?}", notification.item);
+        };
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].path, "/tmp/project/src/lib.rs");
+
+        // Flattened agentMessage: error/review/collab/image items arrive as
+        // plain text on the adapter side.
+        let flattened = notify(json!({
+            "method": "item/completed",
+            "params": {
+                "threadId": "thr_1",
+                "turnId": "turn_1",
+                "completedAtMs": 1_760_000_001_000i64,
+                "item": {"type": "agentMessage", "id": "a_1", "text": "build failed: see log"},
+            },
+        }))
+        .expect("agentMessage item/completed must emit");
+        let UiEvent::ItemCompleted { notification, .. } = flattened else {
+            panic!("unexpected event: {flattened:?}");
+        };
+        let proto::ThreadItem::AgentMessage { text, .. } = &notification.item else {
+            panic!("expected agentMessage item, got {:?}", notification.item);
+        };
+        assert_eq!(text, "build failed: see log");
+    }
+
+    #[test]
+    fn token_usage_and_request_resolved_decode() {
+        let usage = notify(json!({
+            "method": "thread/tokenUsage/updated",
+            "params": {
+                "threadId": "thr_1",
+                "turnId": "turn_1",
+                "tokenUsage": {
+                    "total": {"totalTokens": 100, "inputTokens": 80, "cachedInputTokens": 0, "cacheWriteInputTokens": 0, "outputTokens": 20, "reasoningOutputTokens": 5},
+                    "last": {"totalTokens": 40, "inputTokens": 30, "cachedInputTokens": 0, "cacheWriteInputTokens": 0, "outputTokens": 10, "reasoningOutputTokens": 2},
+                    "modelContextWindow": 272_000,
+                },
+            },
+        }))
+        .expect("tokenUsage frame must emit");
+        let UiEvent::ContextTokensUpdated { used, limit, .. } = usage else {
+            panic!("unexpected event: {usage:?}");
+        };
+        assert_eq!((used, limit), (40, 272_000));
+
+        let resolved = notify(json!({
+            "method": "serverRequest/resolved",
+            "params": {"threadId": "thr_1", "requestId": 7},
+        }))
+        .expect("serverRequest/resolved must emit");
+        assert!(matches!(resolved, UiEvent::ServerRequestResolved { .. }));
+    }
+
+    #[test]
+    fn approval_requests_decode_into_native_prompts() {
+        let command = request(json!({
+            "method": "item/commandExecution/requestApproval",
+            "id": 11,
+            "params": {
+                "threadId": "thr_1",
+                "turnId": "turn_1",
+                "itemId": "c_9",
+                "command": "rm -rf build",
+                "cwd": "/tmp/project",
+                "reason": "deletes files",
+            },
+        }))
+        .expect("commandExecution approval must emit");
+        let UiEvent::ApprovalRequested { key, approval } = command else {
+            panic!("unexpected event: {command:?}");
+        };
+        assert_eq!(key.thread_id, "thr_1");
+        assert_eq!(approval.approval.kind, crate::types::ApprovalKind::Command);
+        assert_eq!(approval.approval.command.as_deref(), Some("rm -rf build"));
+
+        let file_change = request(json!({
+            "method": "item/fileChange/requestApproval",
+            "id": 12,
+            "params": {
+                "threadId": "thr_1",
+                "turnId": "turn_1",
+                "itemId": "f_9",
+                "reason": "writes outside the workspace",
+            },
+        }))
+        .expect("fileChange approval must emit");
+        let UiEvent::ApprovalRequested { approval, .. } = file_change else {
+            panic!("unexpected event: {file_change:?}");
+        };
+        assert_eq!(approval.approval.kind, crate::types::ApprovalKind::FileChange);
+
+        let permissions = request(json!({
+            "method": "item/permissions/requestApproval",
+            "id": 13,
+            "params": {
+                "threadId": "thr_1",
+                "turnId": "turn_1",
+                "itemId": "p_9",
+                "cwd": "/tmp/project",
+                "reason": "needs network",
+                "permissions": {"network": null, "fileSystem": null},
+            },
+        }))
+        .expect("permissions approval must emit");
+        let UiEvent::ApprovalRequested { approval, .. } = permissions else {
+            panic!("unexpected event: {permissions:?}");
+        };
+        assert_eq!(approval.approval.kind, crate::types::ApprovalKind::Permissions);
+
+        // Empty `questions` decode but emit no prompt — the adapter must
+        // always send at least one question or the phone ignores the
+        // request entirely.
+        let user_input = request(json!({
+            "method": "item/tool/requestUserInput",
+            "id": 14,
+            "params": {
+                "threadId": "thr_1",
+                "turnId": "turn_1",
+                "itemId": "q_9",
+                "isBlocking": true,
+                "questions": [
+                    {
+                        "id": "q1",
+                        "header": "Deploy",
+                        "question": "Deploy to staging now?",
+                        "isOther": false,
+                        "isSecret": false,
+                        "options": [
+                            {"label": "Yes", "description": "Deploy to staging"},
+                            {"label": "No", "description": "Skip deployment"},
+                        ],
+                    },
+                ],
+            },
+        }))
+        .expect("tool requestUserInput must emit");
+        let UiEvent::UserInputRequested { request, .. } = user_input else {
+            panic!("unexpected event: {user_input:?}");
+        };
+        assert_eq!(request.questions.len(), 1);
+        assert_eq!(request.questions[0].options.len(), 2);
+    }
+}
