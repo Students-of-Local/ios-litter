@@ -2791,6 +2791,7 @@ impl AppStoreReducer {
         let result = self.mutate_thread_with_result(key, |thread| {
             let existing = thread.items.get_by_id(&item.id).cloned();
             let item = merge_reasoning_item_with_existing(existing.as_ref(), item);
+            let item = merge_assistant_item_with_existing(existing.as_ref(), item);
             let active_turn_id = thread.active_turn_id.as_deref();
             let mut removed_overlay_ids = Vec::new();
             for existing in thread.local_overlay_items.iter() {
@@ -3194,6 +3195,40 @@ fn merge_reasoning_item_with_existing(
     {
         incoming_reasoning.summary = existing_reasoning.summary.clone();
         incoming_reasoning.content = existing_reasoning.content.clone();
+    }
+
+    item
+}
+
+/// Providers that stream assistant text may finalize the item with an
+/// empty `text` payload — the deltas carried the content and the
+/// finalized frame only closes the lifecycle. Blank-finalizing must not
+/// blank what already streamed: keep the accumulated text (and existing
+/// attribution) when the incoming payload is empty. Mirrors
+/// `merge_reasoning_item_with_existing`.
+fn merge_assistant_item_with_existing(
+    existing: Option<&HydratedConversationItem>,
+    mut item: HydratedConversationItem,
+) -> HydratedConversationItem {
+    let Some(existing) = existing else {
+        return item;
+    };
+    let (
+        HydratedConversationItemContent::Assistant(existing_message),
+        HydratedConversationItemContent::Assistant(incoming_message),
+    ) = (&existing.content, &mut item.content)
+    else {
+        return item;
+    };
+
+    if incoming_message.text.trim().is_empty() && !existing_message.text.trim().is_empty() {
+        incoming_message.text = existing_message.text.clone();
+        if incoming_message.agent_nickname.is_none() {
+            incoming_message.agent_nickname = existing_message.agent_nickname.clone();
+        }
+        if incoming_message.agent_role.is_none() {
+            incoming_message.agent_role = existing_message.agent_role.clone();
+        }
     }
 
     item
@@ -4961,6 +4996,102 @@ mod tests {
                 assert_eq!(data.content, vec!["streamed reasoning".to_string()]);
             }
             other => panic!("expected reasoning item, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn completed_empty_assistant_item_preserves_streamed_text() {
+        // The local-studio adapter finalizes agent messages with
+        // `text: ""` — the deltas carried the content. Blank-finalizing
+        // must not blank what already streamed.
+        let reducer = AppStoreReducer::new();
+        let key = ThreadKey {
+            server_id: "srv".to_string(),
+            thread_id: "thread".to_string(),
+        };
+        let mut thread = ThreadSnapshot::from_info("srv", make_thread_info("thread"));
+        thread.active_turn_id = Some("turn-1".to_string());
+        reducer.upsert_thread_snapshot(thread);
+        let mut receiver = reducer.subscribe();
+        assert!(drain_updates(&mut receiver).is_empty());
+
+        reducer.apply_ui_event(&UiEvent::MessageDelta {
+            key: key.clone(),
+            item_id: "msg-1".to_string(),
+            delta: "BRIDGE_OK".to_string(),
+        });
+        assert!(!drain_updates(&mut receiver).is_empty());
+
+        reducer.apply_ui_event(&UiEvent::ItemCompleted {
+            key: key.clone(),
+            notification: upstream::ItemCompletedNotification {
+                item: upstream::ThreadItem::AgentMessage {
+                    id: "msg-1".to_string(),
+                    text: String::new(),
+                    phase: None,
+                    memory_citation: None,
+                    delivery: None,
+                    questions: None,
+                },
+                thread_id: key.thread_id.clone(),
+                turn_id: "turn-1".to_string(),
+                completed_at_ms: 0,
+            },
+        });
+
+        let snapshot = reducer.snapshot();
+        let thread = snapshot.threads.get(&key).expect("thread exists");
+        let item = thread.items.iter().find(|item| item.id == "msg-1").unwrap();
+        match &item.content {
+            HydratedConversationItemContent::Assistant(data) => {
+                assert_eq!(data.text, "BRIDGE_OK");
+            }
+            other => panic!("expected assistant item, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn completed_assistant_item_with_text_is_authoritative() {
+        let reducer = AppStoreReducer::new();
+        let key = ThreadKey {
+            server_id: "srv".to_string(),
+            thread_id: "thread".to_string(),
+        };
+        let mut thread = ThreadSnapshot::from_info("srv", make_thread_info("thread"));
+        thread.active_turn_id = Some("turn-1".to_string());
+        reducer.upsert_thread_snapshot(thread);
+
+        reducer.apply_ui_event(&UiEvent::MessageDelta {
+            key: key.clone(),
+            item_id: "msg-1".to_string(),
+            delta: "partial ".to_string(),
+        });
+
+        reducer.apply_ui_event(&UiEvent::ItemCompleted {
+            key: key.clone(),
+            notification: upstream::ItemCompletedNotification {
+                item: upstream::ThreadItem::AgentMessage {
+                    id: "msg-1".to_string(),
+                    text: "partial final".to_string(),
+                    phase: None,
+                    memory_citation: None,
+                    delivery: None,
+                    questions: None,
+                },
+                thread_id: key.thread_id.clone(),
+                turn_id: "turn-1".to_string(),
+                completed_at_ms: 0,
+            },
+        });
+
+        let snapshot = reducer.snapshot();
+        let thread = snapshot.threads.get(&key).expect("thread exists");
+        let item = thread.items.iter().find(|item| item.id == "msg-1").unwrap();
+        match &item.content {
+            HydratedConversationItemContent::Assistant(data) => {
+                assert_eq!(data.text, "partial final");
+            }
+            other => panic!("expected assistant item, got {other:?}"),
         }
     }
 
