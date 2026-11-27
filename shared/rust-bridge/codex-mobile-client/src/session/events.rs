@@ -2950,4 +2950,173 @@ mod ls_bridge_wire_compat {
         assert_eq!(request.questions.len(), 1);
         assert_eq!(request.questions[0].options.len(), 2);
     }
+
+    // ── Phase 2: thread pages, search, exec, images ────────────────────
+
+    #[test]
+    fn thread_list_page_decodes_with_offset_cursor() {
+        // Live frame (checkout tip fd4063606): pages are {data, nextCursor:
+        // "offset:N", backwardsCursor: null}.
+        let page: proto::ThreadListResponse = serde_json::from_value(json!({
+            "data": [
+                ls_thread("thr_a"),
+                {
+                    "id": "thr_b",
+                    "sessionId": "session-thr_b",
+                    "preview": "Write a very long essay about rivers.",
+                    "ephemeral": false,
+                    "modelProvider": "eukhe",
+                    "createdAt": 1_795_768_178i64,
+                    "updatedAt": 1_795_768_262i64,
+                    "status": {"type": "idle"},
+                    "cwd": "/tmp/project",
+                    "cliVersion": "0.0.44",
+                    "source": "appServer",
+                    "turns": [],
+                    "name": null,
+                    "projectId": null,
+                    "model": "zai/glm-5.3-flash",
+                },
+            ],
+            "nextCursor": "offset:2",
+            "backwardsCursor": null,
+        }))
+        .expect("thread/list page must decode");
+        assert_eq!(page.data.len(), 2);
+        assert_eq!(page.next_cursor.as_deref(), Some("offset:2"));
+        assert!(page.backwards_cursor.is_none());
+    }
+
+    #[test]
+    fn turns_list_pages_decode_across_items_views() {
+        // notLoaded probe page: items carry no payload; the phone fetches
+        // on open.
+        let probe: proto::ThreadTurnsListResponse = serde_json::from_value(json!({
+            "data": [{
+                "id": "turn_1",
+                "items": [],
+                "itemsView": "notLoaded",
+                "status": "completed",
+                "startedAt": 1_795_768_264i64,
+                "completedAt": 1_795_768_266i64,
+                "durationMs": 2221,
+            }],
+            "nextCursor": null,
+            "backwardsCursor": null,
+        }))
+        .expect("turns/list notLoaded page must decode");
+        let turn = probe.data.first().expect("turn present");
+        assert!(turn.items.is_empty());
+        assert_eq!(turn.items_view, proto::TurnItemsView::NotLoaded);
+
+        // full page: userMessage (text + image input) and agentMessage with
+        // the echoed text.
+        let full: proto::ThreadTurnsListResponse = serde_json::from_value(json!({
+            "data": [{
+                "id": "turn_2",
+                "items": [
+                    {
+                        "type": "userMessage",
+                        "id": "item-userMessage-4",
+                        "content": [
+                            {"type": "text", "text": "Reply with exactly: BRIDGE_IMG"},
+                            {"type": "image", "url": "data:image/png;base64,iVBORw0KGgo="},
+                        ],
+                    },
+                    {"type": "agentMessage", "id": "a_1", "text": "BRIDGE_IMG"},
+                ],
+                "itemsView": "full",
+                "status": "completed",
+                "startedAt": 1_795_768_264i64,
+                "completedAt": 1_795_768_266i64,
+                "durationMs": 2221,
+            }],
+            "nextCursor": null,
+            "backwardsCursor": null,
+        }))
+        .expect("turns/list full page must decode");
+        let turn = full.data.first().expect("turn present");
+        assert_eq!(turn.items_view, proto::TurnItemsView::Full);
+        let proto::ThreadItem::UserMessage { content, .. } = &turn.items[0] else {
+            panic!("expected userMessage item, got {:?}", turn.items[0]);
+        };
+        assert_eq!(content.len(), 2);
+        let proto::UserInput::Image { url, .. } = &content[1] else {
+            panic!("expected image input, got {:?}", content[1]);
+        };
+        assert!(url.starts_with("data:image/png;base64,"));
+        let proto::ThreadItem::AgentMessage { text, .. } = &turn.items[1] else {
+            panic!("expected agentMessage item, got {:?}", turn.items[1]);
+        };
+        assert_eq!(text, "BRIDGE_IMG");
+    }
+
+    #[test]
+    fn search_and_exec_responses_decode_snake_case_and_buffered() {
+        // fuzzyFileSearch results are snake_case per the generated schema;
+        // indices may be omitted.
+        let search: proto::FuzzyFileSearchResponse = serde_json::from_value(json!({
+            "files": [{
+                "root": "/tmp/search-root",
+                "path": "docs/bridge-sentinel.txt",
+                "match_type": "file",
+                "file_name": "bridge-sentinel.txt",
+                "score": 25,
+            }],
+        }))
+        .expect("fuzzyFileSearch response must decode");
+        assert_eq!(search.files.len(), 1);
+        assert_eq!(search.files[0].file_name, "bridge-sentinel.txt");
+        assert_eq!(
+            search.files[0].match_type,
+            proto::FuzzyFileSearchMatchType::File
+        );
+        assert!(search.files[0].indices.is_none());
+
+        let exec: proto::CommandExecResponse = serde_json::from_value(json!({
+            "exitCode": 0,
+            "stdout": "BRIDGE_EXEC_OK",
+            "stderr": "",
+        }))
+        .expect("command/exec response must decode");
+        assert_eq!(exec.exit_code, 0);
+        assert_eq!(exec.stdout, "BRIDGE_EXEC_OK");
+        assert!(exec.stderr.is_empty());
+    }
+
+    #[test]
+    fn image_view_item_decodes_and_hydrates() {
+        let event = notify(json!({
+            "method": "item/completed",
+            "params": {
+                "threadId": "thr_1",
+                "turnId": "turn_1",
+                "completedAtMs": 1_795_768_900_000i64,
+                "item": {
+                    "type": "imageView",
+                    "id": "img_1",
+                    "path": "/tmp/project/out/chart.png",
+                },
+            },
+        }))
+        .expect("imageView item/completed must emit");
+        let UiEvent::ItemCompleted { notification, .. } = event else {
+            panic!("unexpected event: {event:?}");
+        };
+        let proto::ThreadItem::ImageView { path, .. } = &notification.item else {
+            panic!("expected imageView item, got {:?}", notification.item);
+        };
+        assert_eq!(path.as_str(), "/tmp/project/out/chart.png");
+        let hydrated =
+            crate::store::actions::conversation_item_from_upstream_with_turn(
+                notification.item.clone(),
+                Some("turn_1"),
+            );
+        match hydrated.map(|item| item.content) {
+            Some(crate::conversation_uniffi::HydratedConversationItemContent::ImageView(data)) => {
+                assert_eq!(data.path, "/tmp/project/out/chart.png");
+            }
+            other => panic!("expected hydrated image view, got {other:?}"),
+        }
+    }
 }
