@@ -541,7 +541,13 @@ impl EventProcessor {
             ServerNotification::ThreadTokenUsageUpdated(n) => {
                 let key = Self::make_key(server_id, &n.thread_id);
                 let last = &n.token_usage.last;
-                let used = (last.input_tokens + last.output_tokens) as u64;
+                let mut used = (last.input_tokens + last.output_tokens) as u64;
+                if used == 0 && last.total_tokens > 0 {
+                    // Cumulative-only providers (e.g. controller-hosted
+                    // runtimes) report one total with a zero input/output
+                    // split; the total is then the real usage.
+                    used = last.total_tokens as u64;
+                }
                 let limit = n.token_usage.model_context_window.unwrap_or(0) as u64;
                 self.emit(UiEvent::ContextTokensUpdated { key, used, limit });
             }
@@ -2825,6 +2831,27 @@ mod ls_bridge_wire_compat {
             panic!("unexpected event: {usage:?}");
         };
         assert_eq!((used, limit), (40, 272_000));
+
+        // Cumulative-only provider: last mirrors the total with a zero
+        // input/output split. The meter must fall back to totalTokens or
+        // it would read 0 used.
+        let cumulative = notify(json!({
+            "method": "thread/tokenUsage/updated",
+            "params": {
+                "threadId": "thr_1",
+                "turnId": "turn_2",
+                "tokenUsage": {
+                    "total": {"totalTokens": 12_451, "inputTokens": 0, "cachedInputTokens": 0, "cacheWriteInputTokens": 0, "outputTokens": 0, "reasoningOutputTokens": 0},
+                    "last": {"totalTokens": 12_451, "inputTokens": 0, "cachedInputTokens": 0, "cacheWriteInputTokens": 0, "outputTokens": 0, "reasoningOutputTokens": 0},
+                    "modelContextWindow": 1_000_000,
+                },
+            },
+        }))
+        .expect("cumulative tokenUsage frame must emit");
+        let UiEvent::ContextTokensUpdated { used, limit, .. } = cumulative else {
+            panic!("unexpected event: {cumulative:?}");
+        };
+        assert_eq!((used, limit), (12_451, 1_000_000));
 
         let resolved = notify(json!({
             "method": "serverRequest/resolved",
