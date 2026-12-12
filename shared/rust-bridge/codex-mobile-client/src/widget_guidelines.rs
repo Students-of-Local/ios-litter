@@ -66,6 +66,20 @@ fn section_content(name: &str) -> &'static str {
     }
 }
 
+#[test]
+fn chart_guidance_shows_data_before_scripts_run() {
+    let guide = get_guidelines(&["chart".into()]);
+    let (_, charts) = guide.split_once("## Charts").expect("chart module");
+    let (_, example) = charts.split_once("```html").expect("chart example");
+    let (html, _) = example.split_once("```").expect("closed example");
+    let (first_frame, _) = html.split_once("<script>").expect("local interaction");
+    assert!(first_frame.contains("Original") && first_frame.contains("124 ms"));
+    assert!(first_frame.contains("Updated") && first_frame.contains("31 ms"));
+    assert!(!html.contains("://"));
+    assert!(html.contains("row.disabled = false"));
+    assert!(guide.len() <= 22_095);
+}
+
 // ── Public API ──────────────────────────────────────────────────────────
 
 /// Build the guidelines text for the requested modules.
@@ -227,8 +241,8 @@ pub(crate) fn show_widget_tool_spec() -> AppDynamicToolSpec {
             "Structure HTML as a fragment: no DOCTYPE/<html>/<head>/<body>. ",
             "Style first (<style> block under ~15 lines), then HTML content, ",
             "then <script> tags last. Scripts execute after streaming ",
-            "completes. Load libraries via <script src=\"https://cdnjs.cloudflare.com/ajax/libs/...\"> ",
-            "(UMD globals). CDN allowlist: cdnjs.cloudflare.com, esm.sh, ",
+            "completes. Prefer offline HTML or SVG. Optional CDN scripts use ",
+            "UMD globals. CDN allowlist: cdnjs.cloudflare.com, esm.sh, ",
             "cdn.jsdelivr.net, unpkg.com. Dark mode mandatory — use CSS ",
             "variables for all colors. Background is transparent (host ",
             "provides bg). Widget sizes fluidly to its container; the ",
