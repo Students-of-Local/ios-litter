@@ -285,8 +285,7 @@ struct HomeComposerView: View {
         .onChange(of: inputText) { _, newValue in
             scheduleHomePopupRefresh(for: newValue)
         }
-        .onChange(of: project?.cwd) { _, _ in voiceManager.cancelOnDevice() }
-        .onChange(of: resolvedTranscriptionServerId) { _, _ in voiceManager.cancelOnDevice() }
+        .onChange(of: project?.id) { _, _ in voiceManager.cancelOnDevice() }
         .onChange(of: isActive) { _, active in
             onActiveChange?(active)
         }
@@ -370,6 +369,7 @@ struct HomeComposerView: View {
                 guard try await appModel.ensureLocalAuthForThreadStart(serverId: project.serverId) else {
                     return
                 }
+                voiceManager.cancelOnDevice()
                 inputText = ""
                 attach.clearAttachments()
                 composerSelection.range = NSRange(location: 0, length: 0)

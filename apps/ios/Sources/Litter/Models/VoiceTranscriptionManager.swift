@@ -25,24 +25,14 @@ final class VoiceTranscriptionManager {
     @available(iOS 26.0, *)
     func startOnDevice() {
         guard !isRecording, !isTranscribing else { return }
-        error = nil
-        isTranscribing = true
-        localTask = Task {
-            do {
-                let locale = try await LocalDictation.installedLocale()
-                try Task.checkCancellation()
-                guard await requestMicPermission() else { throw LocalDictation.microphone }
-                try Task.checkCancellation()
-                isTranscribing = false
-                localTask = nil
-                startRecording()
-                if isRecording { localLocale = locale }
-            } catch {
-                guard !Task.isCancelled else { return }
-                self.error = error.localizedDescription
-                isTranscribing = false
-                localTask = nil
-            }
+        runOnDevice {
+            let locale = try await LocalDictation.installedLocale()
+            try Task.checkCancellation()
+            guard await self.requestMicPermission() else { throw LocalDictation.microphone }
+            return locale
+        } deliver: { locale in
+            self.startRecording()
+            if self.isRecording { self.localLocale = locale }
         }
     }
 
@@ -52,20 +42,39 @@ final class VoiceTranscriptionManager {
         teardownEngine()
         let audio = bufferCollector
         bufferCollector = AudioBufferCollector()
+        runOnDevice {
+            try await LocalDictation.transcribe(audio, locale: locale)
+        } deliver: { text in
+            insert(text)
+        }
+    }
+
+    @discardableResult
+    func runOnDevice<Value>(
+        _ work: @escaping @MainActor () async throws -> Value,
+        deliver: @escaping @MainActor (Value) -> Void
+    ) -> Task<Void, Never> {
+        error = nil
         isTranscribing = true
-        localTask = Task {
+        let task = Task {
+            let result: Result<Value, Error>
             do {
-                let text = try await LocalDictation.transcribe(audio, locale: locale)
                 try Task.checkCancellation()
-                insert(text)
+                result = .success(try await work())
             } catch {
-                guard !Task.isCancelled else { return }
-                self.error = error.localizedDescription
+                result = .failure(error)
             }
+            guard !Task.isCancelled else { return }
             localTask = nil
             localLocale = nil
             isTranscribing = false
+            switch result {
+            case .success(let value): deliver(value)
+            case .failure(let error): self.error = error.localizedDescription
+            }
         }
+        localTask = task
+        return task
     }
 
     var isOnDevice: Bool { localLocale != nil || localTask != nil }
@@ -276,7 +285,7 @@ final class VoiceTranscriptionManager {
 }
 
 @available(iOS 26.0, *)
-private enum LocalDictation: LocalizedError {
+enum LocalDictation: LocalizedError {
     case unsupported, missingLanguage, microphone, noAudio
 
     var errorDescription: String? {
@@ -290,14 +299,20 @@ private enum LocalDictation: LocalizedError {
 
     static func installedLocale() async throws -> Locale {
         guard SpeechTranscriber.isAvailable else { throw unsupported }
-        guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: .current),
-              await SpeechTranscriber.installedLocales.contains(where: {
-                  $0.identifier(.bcp47) == locale.identifier(.bcp47)
-              }) else { throw missingLanguage }
+        return try await match(
+            SpeechTranscriber.supportedLocale(equivalentTo: .current),
+            installed: SpeechTranscriber.installedLocales
+        )
+    }
+
+    static func match(_ locale: Locale?, installed: [Locale]) throws -> Locale {
+        guard let locale, installed.contains(where: {
+            $0.identifier(.bcp47) == locale.identifier(.bcp47)
+        }) else { throw missingLanguage }
         return locale
     }
 
-    static func transcribe(_ audio: AudioBufferCollector, locale: Locale) async throws -> String {
+    fileprivate static func transcribe(_ audio: AudioBufferCollector, locale: Locale) async throws -> String {
         try Task.checkCancellation()
         let speech = SpeechTranscriber(locale: locale, preset: .transcription)
         let buffers = audio.drain()

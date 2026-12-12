@@ -104,3 +104,52 @@ final class ConversationAttachmentSupportTests: XCTestCase {
         XCTAssertEqual(attachment.path, "/tmp/litter-missing-file.txt")
     }
 }
+
+@MainActor
+final class ComposerLocalDictationTests: XCTestCase {
+    func testRequiresAnInstalledMatchForTheSupportedLocale() throws {
+        guard #available(iOS 26.0, *) else { throw XCTSkip("Requires SpeechTranscriber") }
+        let us = Locale(identifier: "en_US")
+        XCTAssertThrowsError(try LocalDictation.match(nil, installed: [us]))
+        XCTAssertThrowsError(try LocalDictation.match(us, installed: []))
+        XCTAssertThrowsError(try LocalDictation.match(us, installed: [Locale(identifier: "en_GB")]))
+        XCTAssertEqual(try LocalDictation.match(us, installed: [Locale(identifier: "en-US")]), us)
+    }
+
+    func testLateResultCannotReplaceANewSession() async {
+        let manager = VoiceTranscriptionManager()
+        var draft = ""
+        let started = expectation(description: "Local recognition started")
+        var resume: CheckedContinuation<String, Never>?
+        let pending = manager.runOnDevice {
+            await withCheckedContinuation {
+                resume = $0
+                started.fulfill()
+            }
+        } deliver: { draft = $0 }
+        await fulfillment(of: [started], timeout: 3)
+        manager.cancelOnDevice()
+        let next = manager.runOnDevice { "current" } deliver: { draft = $0 }
+        await next.value
+        resume?.resume(returning: "stale")
+        await pending.value
+        XCTAssertEqual(draft, "current")
+        XCTAssertFalse(manager.isTranscribing)
+        XCTAssertFalse(manager.isOnDevice)
+    }
+
+    func testFailureRestoresTheComposerWithoutDeliveringText() async throws {
+        guard #available(iOS 26.0, *) else { throw XCTSkip("Requires SpeechTranscriber") }
+        let manager = VoiceTranscriptionManager()
+        for failure in [LocalDictation.unsupported, .missingLanguage, .microphone, .noAudio] {
+            let pending = manager.runOnDevice { () -> String in throw failure } deliver: { _ in
+                XCTFail("A failed dictation changed the draft")
+            }
+            await pending.value
+            XCTAssertEqual(manager.error, failure.localizedDescription)
+            XCTAssertFalse(manager.isRecording)
+            XCTAssertFalse(manager.isTranscribing)
+            XCTAssertFalse(manager.isOnDevice)
+        }
+    }
+}

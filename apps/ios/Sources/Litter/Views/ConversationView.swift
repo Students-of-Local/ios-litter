@@ -1399,6 +1399,7 @@ private struct ConversationInputBar: View {
         .onChange(of: snapshot.threadKey) { _, _ in voiceManager.cancelOnDevice() }
         .onChange(of: snapshot.composerPrefillRequest?.id) { _, _ in
             guard let prefill = snapshot.composerPrefillRequest else { return }
+            voiceManager.cancelOnDevice()
             inputText = prefill.text
             composerSelection.range = NSRange(location: (prefill.text as NSString).length, length: 0)
             attachedImages = []
