@@ -87,17 +87,12 @@ final class HomeComposerAttachmentState {
 private struct HomeComposerPresentationHost: View {
     @Bindable var attach: HomeComposerAttachmentState
 
-    private var attachSheetDetentHeight: CGFloat {
-        let showsCamera = !LitterPlatform.isCatalyst
-        let count = 2 + (showsCamera ? 1 : 0)
-        return count >= 3 ? 260 : 210
-    }
-
     var body: some View {
         Color.clear
             .allowsHitTesting(false)
             .sheet(isPresented: $attach.showAttachMenu) {
                 ConversationComposerAttachSheet(
+                    attachedImages: $attach.attachedImages,
                     onPickPhotoLibrary: {
                         attach.showAttachMenu = false
                         attach.showPhotoPicker = true
@@ -111,7 +106,6 @@ private struct HomeComposerPresentationHost: View {
                         attach.showCamera = true
                     }
                 )
-                .presentationDetents([.height(attachSheetDetentHeight)])
                 .presentationDragIndicator(.visible)
             }
             .photosPicker(

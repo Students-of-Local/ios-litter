@@ -8,6 +8,8 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import com.litter.android.ui.LitterComposer
 import com.litter.android.ui.LitterType
@@ -80,6 +82,7 @@ import com.litter.android.state.VoiceTranscriptionManager
 import com.litter.android.ui.LitterTextStyle
 import com.litter.android.ui.LocalAppModel
 import com.litter.android.ui.LitterTheme
+import com.litter.android.ui.conversation.ComposerSketch
 import com.litter.android.ui.scaled
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.launch
@@ -124,6 +127,7 @@ fun HomeComposerBar(
     var isSubmitting by remember { mutableStateOf(false) }
     var isFocused by remember { mutableStateOf(false) }
     var showAttachMenu by remember { mutableStateOf(false) }
+    var showSketch by remember { mutableStateOf(false) }
     var showExpanded by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
 
@@ -494,6 +498,13 @@ fun HomeComposerBar(
             )
         }
 
+        if (showSketch) {
+            ComposerSketch(onCancel = { showSketch = false }) { sketch ->
+                if (showSketch && attachedImage == null) attachedImage = sketch
+                showSketch = false
+            }
+        }
+
         if (showAttachMenu) {
             ModalBottomSheet(
                 onDismissRequest = { showAttachMenu = false },
@@ -502,6 +513,7 @@ fun HomeComposerBar(
             ) {
                 Column(
                     modifier = Modifier
+                        .verticalScroll(rememberScrollState())
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -522,6 +534,13 @@ fun HomeComposerBar(
                             )
                         },
                     )
+
+                    if (attachedImage == null) {
+                        HomeAttachmentActionRow("Sketch") {
+                            showAttachMenu = false
+                            showSketch = true
+                        }
+                    }
 
                     HomeAttachmentActionRow(
                         title = "Choose File",
