@@ -285,6 +285,8 @@ struct HomeComposerView: View {
         .onChange(of: inputText) { _, newValue in
             scheduleHomePopupRefresh(for: newValue)
         }
+        .onChange(of: project?.cwd) { _, _ in voiceManager.cancelOnDevice() }
+        .onChange(of: resolvedTranscriptionServerId) { _, _ in voiceManager.cancelOnDevice() }
         .onChange(of: isActive) { _, active in
             onActiveChange?(active)
         }
@@ -444,6 +446,13 @@ struct HomeComposerView: View {
     }
 
     private func stopVoiceRecording() {
+        if #available(iOS 26.0, *), voiceManager.isOnDevice {
+            voiceManager.finishOnDevice { text in
+                insertTranscriptAtCursor(text)
+                isComposerFocused = true
+            }
+            return
+        }
         guard let serverId = resolvedTranscriptionServerId else {
             voiceManager.cancelRecording()
             return

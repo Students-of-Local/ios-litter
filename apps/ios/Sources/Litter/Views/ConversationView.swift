@@ -1396,6 +1396,7 @@ private struct ConversationInputBar: View {
                 scheduleComposerPopupRefresh(for: next)
             }
         )
+        .onChange(of: snapshot.threadKey) { _, _ in voiceManager.cancelOnDevice() }
         .onChange(of: snapshot.composerPrefillRequest?.id) { _, _ in
             guard let prefill = snapshot.composerPrefillRequest else { return }
             inputText = prefill.text
@@ -1680,6 +1681,13 @@ private struct ConversationInputBar: View {
     }
 
     private func stopVoiceRecording() {
+        if #available(iOS 26.0, *), voiceManager.isOnDevice {
+            voiceManager.finishOnDevice { text in
+                insertTranscriptAtCursor(text)
+                isComposerFocused = true
+            }
+            return
+        }
         Task {
             let auth = try? await appModel.client.authStatus(
                 serverId: snapshot.threadKey.serverId,
