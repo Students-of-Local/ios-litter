@@ -368,7 +368,7 @@ jobs:
             xcrun simctl list devices available | awk -F '[()]' '
               /^-- iOS / { ios=1; next }
               /^--/ { ios=0 }
-              ios && /^[[:space:]]*iPhone 17 Pro \(/ { first=$(NF-3); exit }
+              ios && NF == 5 && /^[[:space:]]*iPhone 17 Pro \(/ { first=$(NF-3); exit }
               ios && /iPhone/ && first == "" { first=$(NF-3) }
               END {
                 if (first != "") {
