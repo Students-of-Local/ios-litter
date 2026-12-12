@@ -3678,7 +3678,7 @@ impl MobileClient {
         };
         if has_active_turn
             && let Some(draft) =
-                queued_follow_up_draft_from_inputs(&params.input, AppQueuedFollowUpKind::Message)
+                take_queued_follow_up_draft(&mut params.input, AppQueuedFollowUpKind::Message)
         {
             self.app_store
                 .enqueue_thread_follow_up_draft(&thread_key, draft);
