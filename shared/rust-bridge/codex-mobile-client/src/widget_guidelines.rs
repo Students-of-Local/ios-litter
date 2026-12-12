@@ -76,7 +76,8 @@ fn chart_guidance_shows_data_before_scripts_run() {
     assert!(first_frame.contains("Original") && first_frame.contains("124 ms"));
     assert!(first_frame.contains("Updated") && first_frame.contains("31 ms"));
     assert!(!html.contains("://"));
-    assert!(CHARTS_CHART_JS.len() < 2400);
+    assert!(html.contains("row.disabled = false"));
+    assert!(guide.len() <= 22_095);
 }
 
 // ── Public API ──────────────────────────────────────────────────────────

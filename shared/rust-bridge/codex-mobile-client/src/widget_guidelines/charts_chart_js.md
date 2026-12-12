@@ -20,8 +20,7 @@ Show exact values and units as HTML while streaming. Use CSS bars from zero for 
   for (const row of rows) {
     row.onclick = () => {
       for (const r of rows) r.setAttribute('aria-pressed', String(r === row))
-      root.querySelector('output').textContent = row.innerText.trim().replace(/\s+/g, ' ') +
-        ' (' + row.querySelector('i').style.width + ' of original)'
+      root.querySelector('output').textContent = 'Render time · ' + row.textContent.trim().replace(/\s+/g, ' ')
     }
     row.disabled = false
   }
