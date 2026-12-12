@@ -1,5 +1,6 @@
 import AVFoundation
 import Observation
+import Speech
 
 @MainActor
 @Observable
@@ -10,8 +11,9 @@ final class VoiceTranscriptionManager {
     var error: String?
 
     @ObservationIgnored private var audioEngine: AVAudioEngine?
-    @ObservationIgnored private let bufferCollector = AudioBufferCollector()
-    @ObservationIgnored private nonisolated(unsafe) var lastLevelUpdate: CFAbsoluteTime = 0
+    @ObservationIgnored private var bufferCollector = AudioBufferCollector()
+    @ObservationIgnored private var localTask: Task<Void, Never>?
+    private var localLocale: Locale?
 
     private static let targetSampleRate: Double = 24000
     private static let transcribeModel = "gpt-4o-mini-transcribe"
@@ -20,8 +22,71 @@ final class VoiceTranscriptionManager {
         await AVAudioApplication.requestRecordPermission()
     }
 
+    @available(iOS 26.0, *)
+    func startOnDevice() {
+        guard !isRecording, !isTranscribing else { return }
+        runOnDevice {
+            let locale = try await LocalDictation.installedLocale()
+            try Task.checkCancellation()
+            guard await self.requestMicPermission() else { throw LocalDictation.microphone }
+            return locale
+        } deliver: { locale in
+            self.startRecording()
+            if self.isRecording { self.localLocale = locale }
+        }
+    }
+
+    @available(iOS 26.0, *)
+    func finishOnDevice(insert: @escaping (String) -> Void) {
+        guard let locale = localLocale, isRecording else { return }
+        teardownEngine()
+        let audio = bufferCollector
+        bufferCollector = AudioBufferCollector()
+        runOnDevice {
+            try await LocalDictation.transcribe(audio, locale: locale)
+        } deliver: { text in
+            insert(text)
+        }
+    }
+
+    @discardableResult
+    func runOnDevice<Value>(
+        _ work: @escaping @MainActor () async throws -> Value,
+        deliver: @escaping @MainActor (Value) -> Void
+    ) -> Task<Void, Never> {
+        error = nil
+        isTranscribing = true
+        let task = Task {
+            let result: Result<Value, Error>
+            do {
+                try Task.checkCancellation()
+                result = .success(try await work())
+            } catch {
+                result = .failure(error)
+            }
+            guard !Task.isCancelled else { return }
+            localTask = nil
+            localLocale = nil
+            isTranscribing = false
+            switch result {
+            case .success(let value): deliver(value)
+            case .failure(let error): self.error = error.localizedDescription
+            }
+        }
+        localTask = task
+        return task
+    }
+
+    var isOnDevice: Bool { localLocale != nil || localTask != nil }
+
+    func cancelOnDevice() {
+        guard isOnDevice else { return }
+        cancelRecording()
+    }
+
     func startRecording() {
-        bufferCollector.reset()
+        guard !isRecording, !isTranscribing else { return }
+        bufferCollector = AudioBufferCollector()
         error = nil
 
         let session = AVAudioSession.sharedInstance()
@@ -36,31 +101,35 @@ final class VoiceTranscriptionManager {
         let engine = AVAudioEngine()
         let inputNode = engine.inputNode
         let format = inputNode.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            self.error = "No microphone is available."
+            teardownEngine()
+            return
+        }
         let collector = bufferCollector
 
         inputNode.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
-            collector.append(buffer)
-            guard let self else { return }
-            let now = CFAbsoluteTimeGetCurrent()
-            guard now - self.lastLevelUpdate > 0.05 else { return }
-            self.lastLevelUpdate = now
+            guard collector.append(buffer), let self else { return }
             let level = Self.rms(buffer: buffer)
-            Task { @MainActor in self.audioLevel = level }
+            Task { @MainActor in
+                if self.isRecording, self.bufferCollector === collector { self.audioLevel = level }
+            }
         }
 
+        audioEngine = engine
         do {
             try engine.start()
         } catch {
+            teardownEngine()
             self.error = "Failed to start audio engine."
             return
         }
 
-        audioEngine = engine
         isRecording = true
     }
 
     func stopAndTranscribe(authMethod: AuthMode?, authToken: String?) async -> String? {
-        guard isRecording else { return nil }
+        guard isRecording, !isOnDevice else { return nil }
         teardownEngine()
 
         guard let wav = encodeWAV() else {
@@ -85,7 +154,12 @@ final class VoiceTranscriptionManager {
     }
 
     func cancelRecording() {
-        teardownEngine()
+        localTask?.cancel()
+        localTask = nil
+        localLocale = nil
+        isTranscribing = false
+        if isRecording { teardownEngine() }
+        bufferCollector = AudioBufferCollector()
     }
 
     // MARK: - Private
@@ -210,14 +284,111 @@ final class VoiceTranscriptionManager {
     }
 }
 
+@available(iOS 26.0, *)
+enum LocalDictation: LocalizedError {
+    case unsupported, missingLanguage, microphone, noAudio
+
+    var errorDescription: String? {
+        switch self {
+        case .unsupported: "This device does not support local dictation."
+        case .missingLanguage: "The speech model for your device language is not installed or supported."
+        case .microphone: "Allow microphone access in Settings to dictate on this device."
+        case .noAudio: "No speech detected. Try recording again."
+        }
+    }
+
+    static func installedLocale() async throws -> Locale {
+        guard SpeechTranscriber.isAvailable else { throw unsupported }
+        return try await match(
+            SpeechTranscriber.supportedLocale(equivalentTo: .current),
+            installed: SpeechTranscriber.installedLocales
+        )
+    }
+
+    static func match(_ locale: Locale?, installed: [Locale]) throws -> Locale {
+        guard let locale, installed.contains(where: {
+            $0.identifier(.bcp47) == locale.identifier(.bcp47)
+        }) else { throw missingLanguage }
+        return locale
+    }
+
+    fileprivate static func transcribe(_ audio: AudioBufferCollector, locale: Locale) async throws -> String {
+        try Task.checkCancellation()
+        let speech = SpeechTranscriber(locale: locale, preset: .transcription)
+        let buffers = audio.drain()
+        guard let source = buffers.first?.format,
+              let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [speech], considering: source),
+              let converter = AVAudioConverter(from: source, to: format) else { throw noAudio }
+
+        let analyzer = SpeechAnalyzer(modules: [speech])
+        let (input, feed) = AsyncStream<AnalyzerInput>.makeStream()
+        let result = Task {
+            var text = ""
+            for try await segment in speech.results {
+                text += String(segment.text.characters)
+            }
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return try await withTaskCancellationHandler {
+            do {
+                try await analyzer.start(inputSequence: input)
+                try convert(buffers, with: converter, into: feed)
+                feed.finish()
+                try await analyzer.finalizeAndFinishThroughEndOfInput()
+                let text = try await result.value
+                guard !text.isEmpty else { throw noAudio }
+                return text
+            } catch {
+                feed.finish()
+                result.cancel()
+                await analyzer.cancelAndFinishNow()
+                throw error
+            }
+        } onCancel: {
+            feed.finish()
+            result.cancel()
+            Task { await analyzer.cancelAndFinishNow() }
+        }
+    }
+
+    private static func convert(
+        _ buffers: [AVAudioPCMBuffer],
+        with converter: AVAudioConverter,
+        into feed: AsyncStream<AnalyzerInput>.Continuation
+    ) throws {
+        var next = buffers.makeIterator()
+        while true {
+            try Task.checkCancellation()
+            guard let out = AVAudioPCMBuffer(pcmFormat: converter.outputFormat, frameCapacity: 4096) else {
+                throw noAudio
+            }
+            var error: NSError?
+            let state = converter.convert(to: out, error: &error) { _, status in
+                let buffer = next.next()
+                status.pointee = buffer == nil ? .endOfStream : .haveData
+                return buffer
+            }
+            if let error { throw error }
+            if out.frameLength > 0 { feed.yield(AnalyzerInput(buffer: out)) }
+            if state == .endOfStream { return }
+            guard state == .haveData else { throw noAudio }
+        }
+    }
+}
+
 private final class AudioBufferCollector: @unchecked Sendable {
     private let lock = NSLock()
     private var buffers: [AVAudioPCMBuffer] = []
+    private var lastLevelUpdate: CFAbsoluteTime = 0
 
-    func append(_ buffer: AVAudioPCMBuffer) {
+    func append(_ buffer: AVAudioPCMBuffer) -> Bool {
         lock.lock()
+        defer { lock.unlock() }
         buffers.append(buffer)
-        lock.unlock()
+        let now = CFAbsoluteTimeGetCurrent()
+        guard now - lastLevelUpdate > 0.05 else { return false }
+        lastLevelUpdate = now
+        return true
     }
 
     func drain() -> [AVAudioPCMBuffer] {
@@ -226,12 +397,6 @@ private final class AudioBufferCollector: @unchecked Sendable {
         buffers = []
         lock.unlock()
         return result
-    }
-
-    func reset() {
-        lock.lock()
-        buffers = []
-        lock.unlock()
     }
 }
 

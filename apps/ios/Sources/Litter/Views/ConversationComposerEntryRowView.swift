@@ -75,6 +75,8 @@ struct ConversationComposerEntryRowView: View {
     }
 
     @State private var showExpanded: Bool = false
+    @State private var showDictationOptions = false
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.composerPermissionContext) private var permissionContext
 
     /// Equivalent to `!inputText.trimmingCharacters(in: .whitespaces).isEmpty`
@@ -129,6 +131,18 @@ struct ConversationComposerEntryRowView: View {
         .padding(.horizontal, Metrics.horizontalPadding)
         .padding(.top, Metrics.verticalPadding)
         .padding(.bottom, Metrics.verticalPadding)
+        .onDisappear { voiceManager.cancelOnDevice() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { voiceManager.cancelOnDevice() }
+        }
+        .alert("Dictation unavailable", isPresented: Binding(
+            get: { voiceManager.error != nil },
+            set: { if !$0 { voiceManager.error = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(voiceManager.error ?? "")
+        }
         .fullScreenCover(isPresented: $showExpanded) {
             ConversationComposerExpandedView(
                 inputText: $inputText,
@@ -148,7 +162,7 @@ struct ConversationComposerEntryRowView: View {
                 selectedRange: $composerSelectionRange,
                 onPasteImage: onPasteImage,
                 onHardwareSubmit: {
-                    if canSend { onSendText() }
+                    if canSend && !isVoiceBusy { onSendText() }
                 },
                 horizontalInset: LitterSpace.composerInset,
                 verticalInset: LitterSpace.composerInset
@@ -257,13 +271,33 @@ struct ConversationComposerEntryRowView: View {
     @ViewBuilder
     private var voiceControl: some View {
         if voiceManager.isRecording {
-            composerCircleButton(systemName: "stop.fill", label: "Stop recording", tint: LitterTheme.surface, fill: LitterTheme.textPrimary) {
-                onStopRecording()
-            }
+            composerCircleButton(
+                systemName: "stop.fill",
+                label: voiceManager.isOnDevice ? "Finish on-device dictation" : "Stop recording",
+                tint: LitterTheme.surface,
+                fill: LitterTheme.textPrimary,
+                action: onStopRecording
+            )
+        } else if voiceManager.isTranscribing && voiceManager.isOnDevice {
+            composerCircleButton(
+                systemName: "xmark",
+                label: "Cancel on-device dictation",
+                action: voiceManager.cancelOnDevice
+            )
         } else if voiceManager.isTranscribing {
             ProgressView()
                 .tint(LitterTheme.textSecondary)
                 .frame(width: Metrics.trailingControlSize, height: Metrics.trailingControlSize)
+        } else if #available(iOS 26.0, *) {
+            composerCircleButton(systemName: "mic", label: "Dictate", tint: LitterTheme.textSecondary) {
+                showDictationOptions = true
+            }
+            .confirmationDialog("Dictate", isPresented: $showDictationOptions) {
+                Button("Dictate on device") { voiceManager.startOnDevice() }
+                if allowsVoiceInput {
+                    Button("Transcribe with OpenAI", action: onStartRecording)
+                }
+            }
         } else if allowsVoiceInput {
             composerCircleButton(systemName: "mic", label: "Dictate", tint: LitterTheme.textSecondary) {
                 onStartRecording()
