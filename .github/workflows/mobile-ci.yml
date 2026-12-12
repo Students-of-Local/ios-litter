@@ -35,7 +35,10 @@ concurrency:
 
 jobs:
   shared-prep:
-    runs-on: macos-26
+    runs-on: >-
+      ${{ vars.TENTMAKER_IOS == 'true' &&
+          (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) &&
+          fromJSON('["self-hosted","tentmaker","macOS","ARM64","ios","litter"]') || 'macos-26' }}
     timeout-minutes: 60
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -161,7 +164,10 @@ jobs:
 
   android:
     needs: shared-prep
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ vars.TENTMAKER_ANDROID == 'true' &&
+          (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) &&
+          fromJSON('["self-hosted","tentmaker","Linux","X64","android","litter"]') || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
       SCCACHE_BUCKET: rust-cache
@@ -186,16 +192,19 @@ jobs:
           java-version: '21'
 
       - name: Setup Android SDK
+        if: runner.environment == 'github-hosted'
         uses: android-actions/setup-android@v4
         with:
           cmdline-tools-version: '12266719'
 
       - name: Install Android platforms and NDK
+        if: runner.environment == 'github-hosted'
         run: |
           yes | sdkmanager --licenses
           sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;30.0.14904198"
 
       - name: Install system deps
+        if: runner.environment == 'github-hosted'
         run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev libcap-dev clang lld cmake
 
       - name: Setup Zig (libghostty build)
@@ -244,24 +253,19 @@ jobs:
           touch .build-stamps/sync .build-stamps/bindings-kotlin
 
       - name: Install cargo-ndk
+        if: runner.environment == 'github-hosted'
         run: env -u RUSTC_WRAPPER cargo install cargo-ndk --locked
 
       - name: Build Rust JNI libs
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/30.0.14904198
-        run: make rust-android
+        run: ANDROID_NDK_HOME="${ANDROID_HOME:?}/ndk/30.0.14904198" make rust-android
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v5
 
-      - name: Assemble debug
-        run: apps/android/gradlew -p apps/android :app:assembleDebug
-
-      # There is no Android toolchain on the primary development machine, so
-      # this job is the only place Android behavior is ever exercised. Keep it
-      # running tests, not just compiling.
-      - name: Unit tests
-        run: apps/android/gradlew -p apps/android :app:testDebugUnitTest
+      - name: Assemble debug and run unit tests
+        run: |
+          apps/android/gradlew -p apps/android :app:assembleDebug :app:testDebugUnitTest \
+            --build-cache ${TENTMAKER_JOBS:+--max-workers="$TENTMAKER_JOBS"}
 
       - name: Upload Android test report
         if: failure()
@@ -273,7 +277,10 @@ jobs:
 
   ios:
     needs: shared-prep
-    runs-on: macos-26
+    runs-on: >-
+      ${{ vars.TENTMAKER_IOS == 'true' &&
+          (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) &&
+          fromJSON('["self-hosted","tentmaker","macOS","ARM64","ios","litter"]') || 'macos-26' }}
     timeout-minutes: 120
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -298,6 +305,7 @@ jobs:
           xcode-version: '26.3'
 
       - name: Install build dependencies
+        if: runner.environment == 'github-hosted'
         run: brew install xcodegen meson ninja llvm lld
 
       - name: Setup Zig (libghostty build)
@@ -360,8 +368,8 @@ jobs:
             xcrun simctl list devices available | awk -F '[()]' '
               /^-- iOS / { ios=1; next }
               /^--/ { ios=0 }
-              ios && /iPhone 17 Pro/ { print $2; exit }
-              ios && /iPhone/ && first == "" { first=$2 }
+              ios && NF == 5 && /^[[:space:]]*iPhone 17 Pro \(/ { first=$(NF-3); exit }
+              ios && /iPhone/ && first == "" { first=$(NF-3) }
               END {
                 if (first != "") {
                   print first
@@ -388,6 +396,7 @@ jobs:
             -destination "id=$IOS_SIMULATOR_UDID" \
             ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=YES \
+            ${TENTMAKER_JOBS:+-jobs "$TENTMAKER_JOBS"} \
             build-for-testing
 
       - name: Test (LitterTests)
