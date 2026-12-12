@@ -18,7 +18,9 @@ struct CodeBlockView: View {
                         .foregroundStyle(LitterTheme.textSecondary)
                     Spacer()
                     Button {
-                        document = document == nil ? MessageParser().previewDocument(source: code) : nil
+                        document = document == nil
+                            ? MessageParser().previewDocument(source: code, svg: kind == "SVG")
+                            : nil
                     } label: {
                         Label(document == nil ? "Preview" : "Code",
                               systemImage: document == nil ? "eye" : "chevron.left.forwardslash.chevron.right")
@@ -44,6 +46,8 @@ struct CodeBlockView: View {
             }
             .background(LitterTheme.codeBackground)
             .clipShape(RoundedRectangle(cornerRadius: LitterRadius.raised))
+            .onChange(of: code) { document = nil }
+            .onChange(of: language) { document = nil }
             .onDisappear { document = nil }
         } else {
             source

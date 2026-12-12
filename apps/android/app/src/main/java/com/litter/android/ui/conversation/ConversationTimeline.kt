@@ -2046,7 +2046,7 @@ private fun CodeBlockSegment(
                 Text(kind, style = LitterType.meta, color = LitterTheme.textSecondary)
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = {
-                    document = if (document == null) parser.previewDocument(code) else null
+                    document = if (document == null) parser.previewDocument(code, kind == "SVG") else null
                 }) {
                     Text(if (document == null) "Preview" else "Code", color = LitterTheme.accent)
                 }
@@ -2116,7 +2116,9 @@ private fun previewKind(language: String?, code: String): String? {
     return kind.uppercase()
 }
 
-private fun offlinePreview(context: Context, document: String) = WebView(context).apply {
+private fun offlinePreview(context: Context, document: String): WebView = object : WebView(context) {
+    override fun dispatchTouchEvent(event: android.view.MotionEvent) = false
+}.apply {
     settings.apply {
         javaScriptEnabled = false
         blockNetworkLoads = true
