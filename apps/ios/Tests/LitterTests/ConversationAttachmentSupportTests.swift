@@ -28,11 +28,15 @@ final class ConversationAttachmentSupportTests: XCTestCase {
             XCTAssertEqual(picked, dropped)
             XCTAssertNil(dropped.mediaURL)
             XCTAssertNil(ComposerFileAttachment(label: picked.label, path: url.path).mediaURL)
-            var files = [dropped]
-            ConversationAttachmentSupport.attach(picked, to: &files)
-            ConversationAttachmentSupport.attach(dropped, to: &files)
-            XCTAssertEqual(files.count, 1)
-            XCTAssertEqual(files.first?.mediaURL, url)
+            for (first, second) in [(dropped, picked), (picked, dropped)] {
+                var files: [ComposerFileAttachment] = []
+                ConversationAttachmentSupport.attach(first, to: &files)
+                XCTAssertEqual(files.count, 1)
+                XCTAssertEqual(files.first?.mediaURL, first.mediaURL)
+                ConversationAttachmentSupport.attach(second, to: &files)
+                XCTAssertEqual(files.count, 1)
+                XCTAssertEqual(files.first?.mediaURL, url)
+            }
         }
         for text in ["file:///tmp/list.m3u8", "file:///tmp/paper.pdf", "file://other/test.mp3",
                      "https://example.org/clip.mp4", "custom:///tmp/clip.mp4"] {
