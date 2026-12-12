@@ -28,6 +28,7 @@ Current automated checks:
 | Area | Hybrid runtime |
 |---|---|
 | Inline preview (iOS and Android) | In a completed assistant reply, tap Preview on an HTML or SVG fence. Check CSS and SVG animation. Drag across the preview to scroll the chat, then tap Code and Share source. Verify the original source is unchanged. Close and reopen, replace the source, scroll through recycled rows and reopen the chat. Each new block starts on code. Scripts, links, forms, local files and remote resources stay disabled. Streaming, empty and over-limit blocks (more than 131,072 UTF-16 units) show code only. Device acceptance pending. |
+| SVG file (iOS and Android) | In a finished reply with two designs, open Share on the first. Try Share source text, then Save SVG. Check the warning, cancel and retry. Compare Artwork.svg with the first block including Unicode. No HTML wrapper or second block should appear. Deny a write and check for an error. Recreate Android while picking and switch designs. Without the original selection, the callback must write no bytes. HTML still shares text directly. |
 | App launch | App launches and can start a local bridge-backed session |
 | Connect local/on-device | Success (`ServerConfig.local`) |
 | Connect remote server | Success |
