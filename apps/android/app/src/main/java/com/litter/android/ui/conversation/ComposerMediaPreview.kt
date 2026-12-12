@@ -82,18 +82,20 @@ internal fun ComposerMediaPreview(file: ComposerFileAttachment, active: MutableS
                 Text("Cannot access this file. Retry", color = LitterTheme.accent)
             }
         }
-        val media = kind?.getOrNull() ?: return@key
-        val open = active.value == uri
-        TextButton(onClick = { active.value = if (open) null else uri }) {
-            Text(
-                if (open) "Close preview" else "Preview ${file.label}",
-                color = LitterTheme.accent,
-                fontSize = LitterTextStyle.footnote.scaled,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        val media = kind?.getOrNull()
+        if (media != null) {
+            val open = active.value == uri
+            TextButton(onClick = { active.value = if (open) null else uri }) {
+                Text(
+                    if (open) "Close preview" else "Preview ${file.label}",
+                    color = LitterTheme.accent,
+                    fontSize = LitterTextStyle.footnote.scaled,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (open) DraftPlayer(uri, media, active)
         }
-        if (open) DraftPlayer(uri, media, active)
     }
 }
 
