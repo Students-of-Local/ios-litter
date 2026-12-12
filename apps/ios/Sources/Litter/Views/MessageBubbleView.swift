@@ -312,6 +312,7 @@ struct AssistantBlocksBubble: View {
     let segments: [MessageRenderCache.AssistantSegment]
     var label: String? = nil
     var compact: Bool = false
+    let allowsPreview: Bool
     private let contentFontSize = LitterFont.conversationBodyPointSize
 
     var body: some View {
@@ -358,7 +359,8 @@ struct AssistantBlocksBubble: View {
                 CodeBlockView(
                     language: language ?? "",
                     code: code,
-                    fontSize: contentFontSize
+                    fontSize: contentFontSize,
+                    allowsPreview: allowsPreview
                 )
                 .id(identity)
             }
@@ -441,7 +443,8 @@ struct StreamingAssistantBubble: View {
             if shouldUseSegmentedRenderer {
                 AssistantBlocksBubble(
                     segments: segmentedRenderSegments,
-                    label: label
+                    label: label,
+                    allowsPreview: !isStreaming
                 )
             } else {
                 streamingMarkdownBody

@@ -38,4 +38,45 @@ impl MessageParser {
             .map(AppMessageRenderBlock::from)
             .collect()
     }
+
+    pub fn preview_document(&self, source: String) -> String {
+        preview_document(&source)
+    }
+}
+
+fn preview_document(source: &str) -> String {
+    let escaped = source
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    format!(
+        r#"<!doctype html><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="x-dns-prefetch-control" content="off">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<style>body{{margin:0}}iframe{{display:block;width:100%;height:100vh;border:0;pointer-events:none}}</style>
+<iframe title="Preview" sandbox inert referrerpolicy="no-referrer" srcdoc="&lt;!doctype html&gt;&lt;meta charset=utf-8&gt;&lt;style&gt;body{{margin:0}}body&gt;svg:only-child{{display:block;width:100%;height:100vh}}&lt;/style&gt;{escaped}"></iframe>"#
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::preview_document;
+
+    #[test]
+    fn keeps_markup_inside_the_sandbox() {
+        let html = preview_document(r#"" title="outside"></iframe><div>&quot; ☕</div>"#);
+        assert_eq!(html.matches("</iframe>").count(), 1);
+        assert!(!html.contains(r#"title="outside""#));
+        assert!(html.contains("&amp;quot; ☕&lt;/div&gt;"));
+        assert!(html.contains("sandbox inert"));
+        assert!(html.contains("default-src 'none'"));
+    }
+
+    #[test]
+    fn preserves_inline_animation() {
+        let html = preview_document(r#"<svg><animate dur="2s"/></svg>"#);
+        assert!(html.contains("&lt;animate dur=&quot;2s&quot;/&gt;"));
+    }
 }

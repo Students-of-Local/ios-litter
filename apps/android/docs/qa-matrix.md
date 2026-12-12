@@ -27,6 +27,7 @@ Current automated checks:
 
 | Area | Hybrid runtime |
 |---|---|
+| Inline preview (iOS and Android) | In a completed assistant reply, tap Preview on an HTML or SVG fence. Check CSS and SVG animation, then Code and Share source. Verify the original source is unchanged. Close and reopen, replace the source, scroll through recycled rows and reopen the chat. Each new block starts on code. Scripts, links, forms, local files and remote resources stay disabled. Streaming, empty and over-limit blocks (more than 131,072 UTF-16 units) show code only. Device acceptance pending. |
 | App launch | App launches and can start a local bridge-backed session |
 | Connect local/on-device | Success (`ServerConfig.local`) |
 | Connect remote server | Success |
