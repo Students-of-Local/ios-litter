@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != "--sim-only" ]; }; then
+    echo "usage: $(basename "$0") [--sim-only]" >&2
+    exit 2
+fi
+SIM_ONLY=${1:-}
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 IOS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_DIR="$(cd "$IOS_DIR/../.." && pwd)"
@@ -217,17 +223,18 @@ build_slice() {
     fi
 
     cp "$prefix/lib/ghostty-internal.a" "$output"
+    echo "    $output"
 }
 
 echo "==> Building Ghostty iOS static libraries from $(git -C "$GHOSTTY_DIR" rev-parse --short HEAD)..."
-build_slice "ios-device" "aarch64-ios.18.0" "" "$GENERATED_DIR/ios-device/libghostty.a"
+if [ -z "$SIM_ONLY" ]; then
+    build_slice "ios-device" "aarch64-ios.18.0" "" "$GENERATED_DIR/ios-device/libghostty.a"
+fi
 build_slice "ios-sim" "aarch64-ios.18.0-simulator" "apple_a17" "$GENERATED_DIR/ios-sim/libghostty.a"
-build_slice "ios-macabi-arm64" "aarch64-ios.18.0-macabi" "apple_m1" "$GENERATED_DIR/ios-macabi/libghostty.a"
+if [ -z "$SIM_ONLY" ]; then
+    build_slice "ios-macabi-arm64" "aarch64-ios.18.0-macabi" "apple_m1" "$GENERATED_DIR/ios-macabi/libghostty.a"
+fi
 
 cp "$GHOSTTY_DIR/include/ghostty.h" "$GENERATED_DIR/Headers/ghostty.h"
 
-echo "==> Ghostty iOS artifacts installed:"
 echo "    $GENERATED_DIR/Headers/ghostty.h"
-echo "    $GENERATED_DIR/ios-device/libghostty.a"
-echo "    $GENERATED_DIR/ios-sim/libghostty.a"
-echo "    $GENERATED_DIR/ios-macabi/libghostty.a"
