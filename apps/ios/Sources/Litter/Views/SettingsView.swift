@@ -1,4 +1,5 @@
 import Observation
+import SafariServices
 import SwiftUI
 
 struct SettingsView: View {
@@ -1473,7 +1474,7 @@ extension View {
 }
 
 private struct CanviSettings: View {
-    @Environment(\.openURL) private var openURL
+    @State private var browser: Browser?
     @AppStorage("canviOrigin") private var saved = ""
     @State private var address = ""
     @State private var failed = false
@@ -1509,6 +1510,11 @@ private struct CanviSettings: View {
         Button("Set up Canvi with Tailscale") {
             open("https://canvi.sybilsolutions.ai/#setup", origin: nil)
         }
+        .sheet(item: $browser) { destination in
+            destination.ignoresSafeArea().onAppear {
+                if let origin = destination.origin { saved = origin }
+            }
+        }
         .alert("Couldn’t open the browser.", isPresented: $failed) {
             Button("OK", role: .cancel) {}
         }
@@ -1522,9 +1528,18 @@ private struct CanviSettings: View {
 
     private func open(_ link: String, origin: String?) {
         guard let url = URL(string: link) else { failed = true; return }
-        openURL(url) { accepted in
-            if accepted, let origin { saved = origin }
-            failed = !accepted
+        browser = Browser(url: url, origin: origin)
+    }
+
+    private struct Browser: Identifiable, UIViewControllerRepresentable {
+        let url: URL
+        let origin: String?
+        var id: URL { url }
+
+        func makeUIViewController(context: Context) -> SFSafariViewController {
+            SFSafariViewController(url: url)
         }
+
+        func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
     }
 }

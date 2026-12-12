@@ -12,6 +12,7 @@ import uniffi.codex_mobile_client.AppServerTransportState
 import com.litter.android.state.displayLabel
 import com.litter.android.ui.LitterRadius
 import android.content.Context
+import android.content.pm.PackageManager
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import uniffi.codex_mobile_client.canvasGalleries
@@ -2072,7 +2073,16 @@ private fun CanviSettings() {
     var failed by remember { mutableStateOf(false) }
     fun open(link: String, origin: String? = null) {
         try {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
+            val generic = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.invalid/"))
+            val flags = PackageManager.MATCH_DEFAULT_ONLY or PackageManager.GET_RESOLVED_FILTER
+            val browser = context.packageManager.resolveActivity(generic, flags)
+            if (browser == null || browser.filter?.countDataAuthorities() != 0) {
+                failed = true
+                return
+            }
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)).setClassName(
+                browser.activityInfo.packageName, browser.activityInfo.name,
+            ))
             if (origin != null) {
                 prefs.edit().putString("origin", origin).apply()
                 showing = false

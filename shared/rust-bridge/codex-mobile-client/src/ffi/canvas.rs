@@ -60,6 +60,16 @@ mod tests {
     }
 
     #[test]
+    fn dns_and_port_boundaries() {
+        let label = "a".repeat(63);
+        let host = format!("{label}.{label}.{label}.{}", "b".repeat(61));
+        assert!(canvas_galleries(format!("https://{host}:65535")).is_some());
+        assert!(canvas_galleries(format!("https://{host}b")).is_none());
+        assert!(canvas_galleries(format!("https://{label}a.com")).is_none());
+        assert!(canvas_galleries("https://a-.example".into()).is_none());
+    }
+
+    #[test]
     fn only_ascii_https_server_addresses() {
         for input in [
             "",
