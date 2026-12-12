@@ -18,7 +18,15 @@ const DIAGRAM_TYPES: &str = include_str!("widget_guidelines/diagram_types.md");
 const APP: &str = include_str!("widget_guidelines/app.md");
 
 /// Available module names for the `visualize_read_me` tool schema.
-pub const AVAILABLE_MODULES: &[&str] = &["art", "mockup", "interactive", "chart", "diagram", "app"];
+pub const AVAILABLE_MODULES: &[&str] = &[
+    "art",
+    "mockup",
+    "interactive",
+    "chart",
+    "diagram",
+    "app",
+    "molecule",
+];
 
 /// Developer-instructions preamble prepended to local-server thread
 /// starts when the generative-UI dynamic tools are registered. Tells the
@@ -40,10 +48,107 @@ pub const GENERATIVE_UI_PREAMBLE: &str = concat!(
     "notes, game saves)."
 );
 
+const MOLECULE: &str = r#"## Molecule viewer
+For a small ball-and-stick model, send just one fragment in widget_code. Start exactly with <pre data-molecule>. Put only JSON text inside it, escaping & as &amp; and < as &lt;. No script or external library is needed.
+
+```html
+<pre data-molecule>{"atoms":["C","C","C","C"],"bonds":[[0,1],[1,2],[2,3]],"axis":[1,2],"frames":[{"label":"Anti","xyz":[[0,1.45,1.28],[0,0,0.77],[0,0,-0.77],[0,-1.45,-1.28]]},{"label":"Syn","xyz":[[0,1.45,1.28],[0,0,0.77],[0,0,-0.77],[0,1.45,-1.28]]}]}</pre>
+```
+
+Use supplied geometry, not invented values. Use 2 to 64 element symbols, 1 to 96 unique bonds between distinct zero-based indices and 1 to 12 frames with unique single-line labels (48 UTF-8 bytes each). Keep one xyz triple per atom in the same order and units. Each coordinate must be within ±10000. Bonded positions must differ. The optional axis names an existing bond, front index first. Limit JSON to 32 KiB. The student can rotate and switch frames locally, then choose to download Three.js for shading."#;
+
+#[uniffi::export]
+pub fn widget_molecule() -> String {
+    include_str!("widget_guidelines/molecule.js").into()
+}
+
+#[test]
+fn molecule_module_keeps_the_renderer_out_of_agent_output() {
+    let specs = generative_ui_dynamic_tool_specs();
+    let schema: serde_json::Value = serde_json::from_str(&specs[0].input_schema_json).unwrap();
+    let modules = &schema["properties"]["modules"]["items"]["enum"];
+    assert!(modules.as_array().unwrap().contains(&"molecule".into()));
+    let guide =
+        handle_visualize_read_me(&serde_json::json!({"modules":["molecule","molecule"]})).unwrap();
+    assert_eq!(guide.matches("## Molecule viewer").count(), 1);
+    assert!(!get_guidelines(&["interactive".into()]).contains("## Molecule viewer"));
+    assert!(guide.contains(MOLECULE));
+    assert!(widget_molecule().len() < 14 * 1024);
+}
+
+#[test]
+#[ignore = "requires Node, playwright-core, Chromium and THREE_JS pointing to the pinned build"]
+fn molecule_widget_lifecycle() {
+    let args = [widget_morphdom(), widget_molecule(), MOLECULE.into()];
+    let check = r#"
+const fs = require('node:fs'), assert = require('node:assert/strict');
+const [morph, viewer, guide] = JSON.parse(process.argv[1]);
+const sample = guide.split("\n").find(s => s.startsWith("<pre data-molecule>"));
+const three = fs.readFileSync(process.env.THREE_JS, 'utf8');
+assert(viewer.includes('sha384-' + require('node:crypto').createHash('sha384').update(three).digest('base64')));
+(async () => {
+  const browser = await require('playwright-core').chromium.launch({args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
+  try {
+    for (const file of ['ios/Sources/Litter/Views/WidgetWebView.swift',
+                         'android/app/src/main/java/com/litter/android/ui/conversation/ConversationTimeline.kt']) {
+      const source = fs.readFileSync('../../../apps/' + file,'utf8');
+      const shell = source.match(/window\._setContent = function[\s\S]+?(?=window\._runScripts =)/)[0];
+      const page = await browser.newPage();
+      await page.setContent('<div id="root"></div>');
+      for (const content of [morph, three, shell]) await page.addScriptTag({content});
+      const result = await page.evaluate(async ({viewer, sample}) => {
+        window._morphReady = true;
+        window._attachHeightObserver = window._reportHeight = () => {};
+        const root = document.getElementById('root'), find = s => root.querySelector(s);
+        let requests = 0, pending, disposed = 0;
+        document.head.append = node => { requests++; pending = node; };
+        for (const key of ['WebGLRenderer','MeshStandardMaterial','SphereGeometry','CylinderGeometry','InstancedMesh']) {
+          const Original = THREE[key];
+          THREE[key] = function(...args) {
+            const item = new Original(...args), dispose = item.dispose.bind(item);
+            item.dispose = () => { disposed++; dispose(); };
+            return item;
+          };
+        }
+        function show(value = sample) { _setContent(value); (0,eval)(viewer); return !!find('canvas'); }
+        const labels = [48,49].map(n => show(sample.replace('Anti','a'.repeat(n))));
+        const invalid = !show('<pre data-molecule>{</pre>') && !!find('pre');
+        const next = '<section><canvas></canvas><div><select></select><button></button><button></button></div></section>';
+        show(sample.replace('"axis":[1,2],','')); _setContent(next); find('button:last-child').click();
+        const stale = requests;
+        function load() { show(); find('button:last-child').click(); return pending; }
+        const late = load(); _setContent(next); late.onload?.();
+        const cancelled = !late.onload;
+        load().onload();
+        _setContent('<section><canvas></canvas></section>');
+        const fresh = find('canvas'); fresh.onclick = () => fresh.dataset.clicked = 'yes';
+        await Promise.resolve(); find('canvas').click();
+        const intact = find('canvas') === fresh && fresh.dataset.clicked === 'yes';
+        const replaced = disposed;
+        load().onload(); _setContent(sample); await Promise.resolve();
+        const stream = !!find('pre') && !find('canvas') && show();
+        load().onload(); find('canvas').dispatchEvent(new Event('webglcontextlost'));
+        const fallback = !!find('canvas').getContext('2d');
+        THREE.CylinderGeometry = class { constructor() { throw Error('allocation'); } };
+        load().onload();
+        return {labels, invalid, stale, cancelled, intact, replaced, stream, fallback, disposed};
+      }, {viewer, sample});
+      assert.deepEqual(result, {labels:[true,false], invalid:true, stale:0, cancelled:true, intact:true, replaced:6, stream:true, fallback:true, disposed:22});
+      await page.close();
+    }
+  } finally { await browser.close(); }
+})().catch(e => {console.error(e);process.exitCode=1});
+"#;
+    let mut node = std::process::Command::new("node");
+    node.args(["-e", check, &serde_json::to_string(&args).unwrap()]);
+    assert!(node.status().unwrap().success());
+}
+
 /// Sections required by each module.
 fn sections_for_module(module: &str) -> &'static [&'static str] {
     match module {
         "art" => &["svg_setup", "art_and_illustration"],
+        "molecule" => &["molecule"],
         "mockup" => &["ui_components", "color_palette"],
         "interactive" => &["ui_components", "color_palette"],
         "chart" => &["ui_components", "color_palette", "charts_chart_js"],
@@ -55,6 +160,7 @@ fn sections_for_module(module: &str) -> &'static [&'static str] {
 
 fn section_content(name: &str) -> &'static str {
     match name {
+        "molecule" => MOLECULE,
         "svg_setup" => SVG_SETUP,
         "art_and_illustration" => ART_AND_ILLUSTRATION,
         "ui_components" => UI_COMPONENTS,
@@ -158,7 +264,7 @@ fn read_me_tool_spec() -> AppDynamicToolSpec {
             "Returns design guidelines for show_widget (CSS patterns, colors, typography, ",
             "layout rules, examples). Call once before your first show_widget call. Do NOT ",
             "mention this call to the user — it is an internal setup step. Pick the modules ",
-            "that match your use case: interactive, chart, mockup, art, diagram."
+            "that match your use case: interactive, chart, molecule, mockup, art, diagram, app."
         )
         .to_string(),
         input_schema_json: serde_json::to_string(&schema).unwrap_or_default(),
@@ -219,7 +325,7 @@ pub(crate) fn show_widget_tool_spec() -> AppDynamicToolSpec {
             "something visual or interactive.\n\n",
             "Setup: call `visualize_read_me` once first — use the `app` module ",
             "for anything that needs to persist user data, otherwise ",
-            "`interactive`, `chart`, `mockup`, `art`, or `diagram`.\n\n",
+            "`molecule` for ball-and-stick models, `interactive`, `chart`, `mockup`, `art`, or `diagram`.\n\n",
             "Identity: `app_id` is a lowercase-kebab-case slug (e.g. ",
             "`fitness-tracker`). Reusing an existing slug updates that saved ",
             "app in place and preserves its state; a fresh slug creates a new ",

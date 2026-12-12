@@ -102,6 +102,7 @@ import uniffi.codex_mobile_client.AppOperationStatus
 import uniffi.codex_mobile_client.HydratedConversationItem
 import uniffi.codex_mobile_client.HydratedConversationItemContent
 import uniffi.codex_mobile_client.HydratedPlanStepStatus
+import uniffi.codex_mobile_client.widgetMolecule
 import uniffi.codex_mobile_client.widgetMorphdom
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
@@ -1406,12 +1407,11 @@ private fun WidgetRow(
                 val hasFinalized = webView.getTag(R.id.widget_webview_document) as? Boolean ?: false
                 val shellReady = webView.getTag(R.id.widget_webview_shell_ready) as? Boolean ?: false
                 val escaped = escapeJsString(html)
-                val shouldPush = escaped != lastEscaped || (data.isFinalized && !hasFinalized)
+                val shouldPush = escaped != lastEscaped ||
+                    (data.isFinalized != hasFinalized && (data.isFinalized || html.startsWith("<pre data-molecule>")))
                 if (!shouldPush) return@AndroidView
                 webView.setTag(R.id.widget_webview_last_escaped, escaped)
-                if (data.isFinalized) {
-                    webView.setTag(R.id.widget_webview_document, true)
-                }
+                webView.setTag(R.id.widget_webview_document, data.isFinalized)
                 if (!shellReady) {
                     // Store raw html — `onPageFinished` will push it through
                     // `window._setContent` once morphdom is ready.
@@ -1453,7 +1453,8 @@ internal fun pushWidgetContent(
 ) {
     val escaped = escapeJsString(html)
     val js = if (runScripts) {
-        "window._setContent('$escaped'); window._runScripts();"
+        val model = if (html.startsWith("<pre data-molecule>")) widgetMolecule() else ""
+        "window._setContent('$escaped'); window._runScripts();$model"
     } else {
         "window._setContent('$escaped');"
     }
@@ -1883,6 +1884,17 @@ internal fun wrapWidgetHtml(
         window._setContent = function(html) {
             var root = document.getElementById('root');
             if (!root) return;
+            root.firstElementChild?._disposeMolecule?.();
+            if (html.startsWith('<pre data-molecule>')) {
+                var pre = document.createElement('pre');
+                pre.setAttribute('data-molecule', '');
+                pre.style.cssText = 'white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text';
+                pre.textContent = html;
+                root.replaceChildren(pre);
+                window._attachHeightObserver();
+                window._reportHeight();
+                return;
+            }
             if (!window._morphReady || typeof morphdom !== 'function') {
                 try { root.innerHTML = html; } catch (_) {}
                 window._attachHeightObserver();
