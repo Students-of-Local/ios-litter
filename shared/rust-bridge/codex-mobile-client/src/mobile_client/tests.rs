@@ -2202,8 +2202,8 @@ mod mobile_client_tests {
             .upsert_server(&config, ServerHealthSnapshot::Connected);
 
         let mut thread = thread_snapshot_with_active_turn(server_id, thread_id, "turn-active");
-        let draft = queued_follow_up_draft_from_inputs(
-            &[upstream::UserInput::Text {
+        let draft = take_queued_follow_up_draft(
+            &mut vec![upstream::UserInput::Text {
                 text: "follow up".to_string(),
                 text_elements: Vec::new(),
             }],
@@ -2296,9 +2296,30 @@ mod mobile_client_tests {
     }
 
     #[test]
+    fn queued_follow_up_takes_the_original_inputs_only_when_queueable() {
+        let mention = upstream::UserInput::Mention {
+            name: "notes".to_string(),
+            path: "notes.md".to_string(),
+        };
+        let mut inputs = vec![mention.clone()];
+        assert!(take_queued_follow_up_draft(&mut inputs, AppQueuedFollowUpKind::Message).is_none());
+        assert_eq!(inputs, [mention]);
+
+        inputs.push(upstream::UserInput::Image {
+            url: "data:image/png;base64,AAEC+/8=".to_string(),
+            detail: None,
+        });
+        let buffer = inputs.as_ptr();
+        let draft = take_queued_follow_up_draft(&mut inputs, AppQueuedFollowUpKind::Message)
+            .expect("image should queue");
+        assert!(inputs.is_empty());
+        assert_eq!(draft.inputs.as_ptr(), buffer);
+    }
+
+    #[test]
     fn queued_follow_up_preview_from_inputs_can_mark_pending_steers() {
-        let preview = queued_follow_up_preview_from_inputs(
-            &[upstream::UserInput::Text {
+        let draft = take_queued_follow_up_draft(
+            &mut vec![upstream::UserInput::Text {
                 text: "Please try the same search again.".to_string(),
                 text_elements: Vec::new(),
             }],
@@ -2306,8 +2327,8 @@ mod mobile_client_tests {
         )
         .expect("preview should be generated");
 
-        assert_eq!(preview.kind, AppQueuedFollowUpKind::PendingSteer);
-        assert_eq!(preview.text, "Please try the same search again.");
+        assert_eq!(draft.preview.kind, AppQueuedFollowUpKind::PendingSteer);
+        assert_eq!(draft.preview.text, "Please try the same search again.");
     }
 
     #[tokio::test]
@@ -2543,6 +2564,31 @@ mod mobile_client_tests {
         assert_eq!(
             client.snapshot_thread(&key).unwrap().queued_follow_up_drafts.len(),
             1
+        );
+    }
+
+    #[tokio::test]
+    async fn queued_image_preserves_the_data_uri_without_sending_a_request() {
+        let (client, key, calls) = client_with_running_turn();
+        let url = "data:image/png;base64,AAEC+/8=";
+        let mut params = interrupt_test_params("thread-1", "caption");
+        params.input.push(upstream::UserInput::Image {
+            url: url.to_string(),
+            detail: None,
+        });
+        let inputs = params.input.clone();
+
+        client.start_turn("srv", params).await.expect("queue");
+
+        assert!(calls.lock().unwrap().is_empty());
+        let thread = client.snapshot_thread(&key).unwrap();
+        assert_eq!(thread.queued_follow_up_drafts.len(), 1);
+        let draft = &thread.queued_follow_up_drafts[0];
+        assert_eq!(draft.preview.text, "caption");
+        assert_eq!(draft.inputs, inputs);
+        assert_eq!(
+            draft.source_message_json.as_ref().unwrap()["remoteImageUrls"],
+            json!([url])
         );
     }
 

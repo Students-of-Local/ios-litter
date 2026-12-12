@@ -64,16 +64,8 @@ pub fn copy_thread_runtime_fields(source: &ThreadSnapshot, target: &mut ThreadSn
     target.is_resumed = target.is_resumed || source.is_resumed;
 }
 
-#[cfg(test)]
-pub(super) fn queued_follow_up_preview_from_inputs(
-    inputs: &[upstream::UserInput],
-    kind: AppQueuedFollowUpKind,
-) -> Option<AppQueuedFollowUpPreview> {
-    queued_follow_up_draft_from_inputs(inputs, kind).map(|draft| draft.preview)
-}
-
-pub(super) fn queued_follow_up_draft_from_inputs(
-    inputs: &[upstream::UserInput],
+pub(super) fn take_queued_follow_up_draft(
+    inputs: &mut Vec<upstream::UserInput>,
     kind: AppQueuedFollowUpKind,
 ) -> Option<crate::store::QueuedFollowUpDraft> {
     let text = queued_follow_up_text_from_inputs(inputs)?;
@@ -84,8 +76,8 @@ pub(super) fn queued_follow_up_draft_from_inputs(
             kind,
             text,
         },
-        inputs: inputs.to_vec(),
         source_message_json: queued_follow_up_message_json_from_inputs(inputs),
+        inputs: std::mem::take(inputs),
     })
 }
 
@@ -247,7 +239,7 @@ pub(super) fn queued_follow_up_message_json_from_inputs(
                 text_elements = current_elements.clone();
             }
             upstream::UserInput::Image { url, .. } => {
-                remote_image_urls.push(url.clone());
+                remote_image_urls.push(url);
             }
             upstream::UserInput::LocalImage { path, .. } => {
                 let placeholder = format!("[Image #{}]", local_images.len() + 1);

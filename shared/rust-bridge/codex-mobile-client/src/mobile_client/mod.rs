@@ -3668,7 +3668,6 @@ impl MobileClient {
         let has_active_turn = thread_snapshot
             .as_ref()
             .is_some_and(|thread| thread.active_turn_id.is_some());
-        let direct_params = params.clone();
         // Stage an optimistic local overlay so the user sees their message
         // immediately, before the server echoes it back.
         let optimistic_overlay_id = if !has_active_turn {
@@ -3677,21 +3676,12 @@ impl MobileClient {
         } else {
             None
         };
-        let queued_draft = has_active_turn
-            .then(|| {
-                queued_follow_up_draft_from_inputs(&params.input, AppQueuedFollowUpKind::Message)
-            })
-            .flatten();
-        if let Some(draft) = queued_draft.clone() {
+        if has_active_turn
+            && let Some(draft) =
+                take_queued_follow_up_draft(&mut params.input, AppQueuedFollowUpKind::Message)
+        {
             self.app_store
-                .enqueue_thread_follow_up_draft(&thread_key, draft.clone());
-        }
-
-        // If there's an active turn and we didn't queue a follow-up draft,
-        // try turn/steer first (injects input into the running turn).
-        // When a draft was queued, the user can Steer it or it will auto-send
-        // when the turn finishes.  Don't also auto-steer here.
-        if queued_draft.is_some() {
+                .enqueue_thread_follow_up_draft(&thread_key, draft);
             return Ok(());
         }
 
@@ -3709,7 +3699,7 @@ impl MobileClient {
                         request_id: upstream::RequestId::Integer(crate::next_request_id()),
                         params: upstream::TurnSteerParams {
                             thread_id: params.thread_id.clone(),
-                            input: direct_params.input.clone(),
+                            input: params.input.clone(),
                             responsesapi_client_metadata: None,
                             expected_turn_id: active_turn_id,
                             ..Default::default()
@@ -3731,11 +3721,7 @@ impl MobileClient {
 
         let direct_command_id = self.app_store.begin_server_mutating_command(
             server_id,
-            if queued_draft.is_some() {
-                ServerMutatingCommandKind::SetQueuedFollowUpsState
-            } else {
-                ServerMutatingCommandKind::StartTurn
-            },
+            ServerMutatingCommandKind::StartTurn,
             &params.thread_id,
         );
         let response_result = self
@@ -3743,7 +3729,7 @@ impl MobileClient {
                 server_id,
                 upstream::ClientRequest::TurnStart {
                     request_id: upstream::RequestId::Integer(crate::next_request_id()),
-                    params: direct_params,
+                    params,
                 },
             )
             .await;
@@ -3755,10 +3741,6 @@ impl MobileClient {
                 if let Some(overlay_id) = optimistic_overlay_id.as_ref() {
                     self.app_store
                         .remove_local_overlay_item(&thread_key, overlay_id);
-                }
-                if let Some(draft) = queued_draft.as_ref() {
-                    self.app_store
-                        .remove_thread_follow_up_draft(&thread_key, &draft.preview.id);
                 }
                 return Err(RpcError::Deserialization(error));
             }
