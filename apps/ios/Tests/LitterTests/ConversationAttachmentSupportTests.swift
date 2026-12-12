@@ -19,17 +19,25 @@ final class ConversationAttachmentSupportTests: XCTestCase {
     }
 
     func testOnlyPickedStandaloneMediaCanPlayInTheComposer() throws {
-        let url = URL(fileURLWithPath: "/tmp/Recording.MP3")
-        guard case .file(let picked)? = ConversationAttachmentSupport.loadPickedFile(at: url) else {
-            return XCTFail("Expected a picked recording")
+        for ext in ["MP3", "m4a", "wav", "mp4", "mov"] {
+            let url = URL(fileURLWithPath: "/tmp/Recording.\(ext)")
+            guard case .file(let picked)? = ConversationAttachmentSupport.loadPickedFile(at: url),
+                  case .file(let dropped)? = ConversationAttachmentSupport.loadDroppedFile(at: url) else {
+                return XCTFail("Expected a recording")
+            }
+            XCTAssertEqual(picked, dropped)
+            XCTAssertNil(dropped.mediaURL)
+            XCTAssertNil(ComposerFileAttachment(label: picked.label, path: url.path).mediaURL)
+            var files = [dropped]
+            ConversationAttachmentSupport.attach(picked, to: &files)
+            ConversationAttachmentSupport.attach(dropped, to: &files)
+            XCTAssertEqual(files.count, 1)
+            XCTAssertEqual(files.first?.mediaURL, url)
         }
-        let typed = ComposerFileAttachment(label: picked.label, path: picked.path)
-        XCTAssertEqual(picked, typed)
-        XCTAssertEqual(picked.mediaURL, url)
-        XCTAssertNil(typed.mediaURL)
-        for text in ["file:///tmp/list.m3u8", "file:///tmp/paper.pdf", "file://other/test.mp3", "https://example.org/clip.mp4"] {
+        for text in ["file:///tmp/list.m3u8", "file:///tmp/paper.pdf", "file://other/test.mp3",
+                     "https://example.org/clip.mp4", "custom:///tmp/clip.mp4"] {
             let source = try XCTUnwrap(URL(string: text))
-            XCTAssertNil(ComposerFileAttachment(label: "audio", path: url.path, pickedURL: source).mediaURL)
+            XCTAssertNil(ComposerFileAttachment(label: "audio", path: source.path, pickedURL: source).mediaURL)
         }
     }
 

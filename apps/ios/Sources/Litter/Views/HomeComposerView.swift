@@ -47,9 +47,7 @@ final class HomeComposerAttachmentState {
         case .image(let image):
             appendImage(image)
         case .file(let file):
-            if !attachedFiles.contains(file) {
-                attachedFiles.append(file)
-            }
+            ConversationAttachmentSupport.attach(file, to: &attachedFiles)
         }
     }
 
@@ -289,7 +287,7 @@ struct HomeComposerView: View {
             onActiveChange?(active)
         }
         .dropDestination(for: URL.self) { urls, _ in
-            guard let picked = urls.lazy.compactMap({ ConversationAttachmentSupport.loadPickedFile(at: $0) }).first else {
+            guard let picked = urls.lazy.compactMap({ ConversationAttachmentSupport.loadDroppedFile(at: $0) }).first else {
                 return false
             }
             attach.apply(picked)

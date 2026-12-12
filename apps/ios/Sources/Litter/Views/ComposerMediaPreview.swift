@@ -4,14 +4,22 @@ import SwiftUI
 
 extension ComposerFileAttachment {
     var mediaURL: URL? {
-        guard let url = pickedURL, url.isStandaloneMedia else { return nil }
+        guard let url = pickedURL, url.playbackMIME != nil else { return nil }
         return url
     }
 }
 
 private extension URL {
-    var isStandaloneMedia: Bool {
-        isFileURL && (host ?? "").isEmpty && ["mp3", "m4a", "wav", "mp4", "mov"].contains(pathExtension.lowercased())
+    var playbackMIME: String? {
+        guard isFileURL, (host ?? "").isEmpty else { return nil }
+        switch pathExtension.lowercased() {
+        case "mp3": return "audio/mpeg"
+        case "m4a": return "audio/mp4"
+        case "wav": return "audio/wav"
+        case "mp4": return "video/mp4"
+        case "mov": return "video/quicktime"
+        default: return nil
+        }
     }
 }
 
@@ -27,14 +35,19 @@ final class ComposerPlayback {
     func load(_ url: URL) async {
         close()
         failed = false
-        guard !Task.isCancelled, url.isStandaloneMedia else { return fail() }
+        guard !Task.isCancelled, let mime = url.playbackMIME else { return fail() }
         if url.startAccessingSecurityScopedResource() { scopedURL = url }
         let asset = AVURLAsset(url: url, options: [
+            AVURLAssetOverrideMIMETypeKey: mime,
             AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue
         ])
         source = asset
         do {
             let (length, playable, tracks) = try await asset.load(.duration, .isPlayable, .tracks)
+            for track in tracks {
+                try Task.checkCancellation()
+                guard try await track.load(.isSelfContained) else { throw CocoaError(.fileReadCorruptFile) }
+            }
             guard source === asset else { return }
             try Task.checkCancellation()
             guard playable, length.seconds.isFinite, length.seconds > 0,

@@ -1494,7 +1494,7 @@ private struct ConversationInputBar: View {
             }
         }
         .dropDestination(for: URL.self) { urls, _ in
-            guard let picked = urls.lazy.compactMap({ ConversationAttachmentSupport.loadPickedFile(at: $0) }).first else {
+            guard let picked = urls.lazy.compactMap({ ConversationAttachmentSupport.loadDroppedFile(at: $0) }).first else {
                 return false
             }
             applyPickedFile(picked)
@@ -1569,9 +1569,7 @@ private struct ConversationInputBar: View {
         case .image(let image):
             appendAttachedImage(image)
         case .file(let file):
-            if !attachedFiles.contains(file) {
-                attachedFiles.append(file)
-            }
+            ConversationAttachmentSupport.attach(file, to: &attachedFiles)
         }
     }
 
