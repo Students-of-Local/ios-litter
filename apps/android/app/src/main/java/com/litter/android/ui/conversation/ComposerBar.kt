@@ -1,5 +1,6 @@
 package com.litter.android.ui.conversation
 
+import android.content.ContentResolver
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -101,6 +102,7 @@ import com.litter.android.state.ampReasoningEffortLocked
 import com.litter.android.state.supportedDefaultReasoningEffort
 import com.litter.android.util.LLog
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import uniffi.codex_mobile_client.AuthStatusRequest
@@ -122,6 +124,7 @@ import com.litter.android.ui.common.modelPickerDisplayName
 import com.litter.android.ui.scaled
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import uniffi.codex_mobile_client.ThreadKey
 import uniffi.codex_mobile_client.AppInterruptTurnRequest
 import uniffi.codex_mobile_client.AppQueuedFollowUpKind
@@ -1621,6 +1624,15 @@ internal fun ComposerFileAttachment.previewIntent(): Intent? {
     return Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
 }
 
+internal fun ContentResolver.canOpenForPreview(uri: Uri): Boolean =
+    try {
+        openAssetFileDescriptor(uri, "r")?.use { true } ?: false
+    } catch (_: java.io.IOException) {
+        false
+    } catch (_: RuntimeException) {
+        false
+    }
+
 @Composable
 internal fun ComposerFileAttachmentRow(
     attachment: ComposerFileAttachment,
@@ -1638,13 +1650,25 @@ internal fun ComposerFileAttachmentRow(
         val preview = remember(attachment) { attachment.previewIntent() }
         if (preview != null) {
             val context = LocalContext.current
-            IconButton(onClick = {
-                try {
-                    context.startActivity(Intent.createChooser(preview, "Open with"))
-                } catch (_: RuntimeException) {
+            var opening by remember(attachment) { mutableStateOf(false) }
+            if (opening) {
+                LaunchedEffect(attachment) {
+                    val readable = withContext(Dispatchers.IO) {
+                        context.contentResolver.canOpenForPreview(requireNotNull(preview.data))
+                    }
+                    opening = false
+                    if (readable) {
+                        try {
+                            context.startActivity(Intent.createChooser(preview, "Open with"))
+                            return@LaunchedEffect
+                        } catch (_: RuntimeException) {
+                            // The provider or viewer may have disappeared after the read check.
+                        }
+                    }
                     Toast.makeText(context, "Could not open this file.", Toast.LENGTH_SHORT).show()
                 }
-            }) {
+            }
+            IconButton(enabled = !opening, onClick = { opening = true }) {
                 Icon(
                     Icons.AutoMirrored.Filled.OpenInNew,
                     contentDescription = "Open ${attachment.label} with another app",
