@@ -11,6 +11,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import com.litter.android.ui.LitterComposer
 import com.litter.android.ui.LitterType
+import com.litter.android.ui.conversation.ComposerMediaPreview
+import com.litter.android.ui.conversation.attachPickedFile
 import com.litter.android.ui.conversation.ComposerCircleButton
 import com.litter.android.ui.conversation.ComposerPlaceholder
 import com.litter.android.ui.conversation.ComposerSendButton
@@ -158,9 +160,7 @@ fun HomeComposerBar(
             when (val picked = readPickedComposerAttachment(context, it)) {
                 is PickedComposerAttachment.Image -> attachedImage = picked.attachment
                 is PickedComposerAttachment.File -> {
-                    if (picked.attachment !in attachedFiles) {
-                        attachedFiles = attachedFiles + picked.attachment
-                    }
+                    attachedFiles = attachedFiles.attachPickedFile(picked.attachment, it)
                 }
                 null -> Unit
             }
@@ -338,6 +338,7 @@ fun HomeComposerBar(
                     .padding(start = 16.dp, end = 16.dp, top = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                val playback = remember(attachedFiles) { mutableStateOf<Uri?>(null) }
                 attachedFiles.forEach { file ->
                     HomeFileAttachmentRow(
                         attachment = file,
@@ -345,6 +346,7 @@ fun HomeComposerBar(
                             attachedFiles = attachedFiles.filterNot { it == file }
                         },
                     )
+                    ComposerMediaPreview(file, playback)
                 }
             }
         }

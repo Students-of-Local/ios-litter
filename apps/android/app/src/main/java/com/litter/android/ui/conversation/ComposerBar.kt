@@ -273,9 +273,7 @@ fun ComposerBar(
         when (val picked = readPickedComposerAttachment(context, uri)) {
             is PickedComposerAttachment.Image -> attachedImage = picked.attachment
             is PickedComposerAttachment.File -> {
-                if (picked.attachment !in attachedFiles) {
-                    attachedFiles = attachedFiles + picked.attachment
-                }
+                attachedFiles = attachedFiles.attachPickedFile(picked.attachment, uri)
             }
             null -> Unit
         }
@@ -600,6 +598,7 @@ fun ComposerBar(
                     .padding(start = 16.dp, end = 16.dp, top = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                val playback = remember(threadKey, attachedFiles) { mutableStateOf<Uri?>(null) }
                 attachedFiles.forEach { file ->
                     ComposerFileAttachmentRow(
                         attachment = file,
@@ -607,6 +606,7 @@ fun ComposerBar(
                             attachedFiles = attachedFiles.filterNot { it == file }
                         },
                     )
+                    ComposerMediaPreview(file, playback)
                 }
             }
         }
