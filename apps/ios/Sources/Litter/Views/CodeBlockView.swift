@@ -108,7 +108,8 @@ private struct SVGShare<Icon: View>: View {
                 Label("Save SVG…", systemImage: "arrow.down.doc")
             }
         } label: { icon }
-        .accessibilityLabel("Share source or save SVG")
+        .accessibilityLabel("Share source")
+        .accessibilityHint("Share text or save the SVG file")
         .confirmationDialog("Save SVG source?", isPresented: $confirming, titleVisibility: .visible) {
             Button("Save SVG…") { exporting = true }
             Button("Cancel", role: .cancel) { selection = nil }

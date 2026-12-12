@@ -101,6 +101,7 @@ import com.litter.android.ui.LocalTextScale
 import com.litter.android.ui.scaled
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -2133,18 +2134,14 @@ private fun CodeBlockSegment(
 @Composable
 private fun SvgShare(code: String, shareText: () -> Unit) {
     var open by rememberSaveable { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
     Box {
         IconButton(onClick = { open = true }) {
-            Icon(Icons.Default.Share, "Share source or save SVG", tint = LitterTheme.textSecondary)
+            Icon(Icons.Default.Share, "Share source", tint = LitterTheme.textSecondary)
         }
         if (!open) return@Box
-        val context = LocalContext.current
+        val context = LocalContext.current.applicationContext
         var picking by rememberSaveable { mutableStateOf(false) }
         var selected by remember { mutableStateOf<String?>(null) }
-        fun failed() {
-            Toast.makeText(context, "Couldn’t save SVG. Try again.", Toast.LENGTH_LONG).show()
-        }
         val picker = rememberLauncherForActivityResult(
             remember { ActivityResultContracts.CreateDocument("image/svg+xml") },
         ) { uri ->
@@ -2154,13 +2151,8 @@ private fun SvgShare(code: String, shareText: () -> Unit) {
             open = false
             when {
                 uri == null -> Unit
-                source == null || uri.scheme != "content" -> failed()
-                else -> scope.launch {
-                    val saved = withContext(Dispatchers.IO) {
-                        writeSvg(source) { context.contentResolver.openOutputStream(uri, "wt") }
-                    }
-                    if (!saved) failed()
-                }
+                source == null || uri.scheme != "content" -> svgSaveFailed(context)
+                else -> saveSvg(context, uri, source)
             }
         }
         DropdownMenu(expanded = !picking, onDismissRequest = { open = false }) {
@@ -2174,7 +2166,7 @@ private fun SvgShare(code: String, shareText: () -> Unit) {
             DropdownMenuItem(
                 text = {
                     Column {
-                        Text("Save SVG…")
+                        Text("Save SVG source…")
                         Text(
                             "Opening the file outside Preview can run scripts or load external content.",
                             style = LitterType.meta,
@@ -2191,11 +2183,22 @@ private fun SvgShare(code: String, shareText: () -> Unit) {
                         selected = null
                         picking = false
                         open = false
-                        failed()
+                        svgSaveFailed(context)
                     }
                 },
             )
         }
+    }
+}
+
+private fun svgSaveFailed(context: Context) {
+    Toast.makeText(context, "Couldn’t save SVG. Try again.", Toast.LENGTH_LONG).show()
+}
+
+private fun saveSvg(context: Context, uri: Uri, source: String) {
+    CoroutineScope(Dispatchers.IO).launch {
+        val saved = writeSvg(source) { context.contentResolver.openOutputStream(uri, "wt") }
+        if (!saved) withContext(Dispatchers.Main) { svgSaveFailed(context) }
     }
 }
 
