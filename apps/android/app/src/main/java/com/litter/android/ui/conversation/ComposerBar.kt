@@ -3,6 +3,7 @@ package com.litter.android.ui.conversation
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -1075,14 +1076,32 @@ fun ComposerBar(
                         }
                         val voiceInputLevel = voiceSession?.inputLevel ?: 0f
 
-                        if (realtimeAvailable && isTextEmpty && attachedImage == null && attachedFiles.isEmpty()) {
+                        var showDictation by remember(threadKey) { mutableStateOf(false) }
+                        val offerRealtime = realtimeAvailable && isTextEmpty && attachedImage == null && attachedFiles.isEmpty()
+                        val startVoice: () -> Unit = {
+                            scope.launch { voiceController.startVoiceOnThread(appModel, threadKey) }
+                        }
+                        val record = {
+                            if (transcriptionManager.hasMicPermission(context)) {
+                                transcriptionManager.startRecording(context)
+                            } else {
+                                micPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
+                            }
+                        }
+                        if (showDictation && Build.VERSION.SDK_INT >= 33) {
+                            DictationDialog(
+                                onDismiss = { showDictation = false },
+                                onRemote = record,
+                                onTranscript = { textFieldValue = insertComposerTranscript(textFieldValue, it) },
+                                onRealtime = if (offerRealtime) startVoice else null,
+                            )
+                        }
+                        if (offerRealtime) {
                             com.litter.android.ui.voice.InlineVoiceButton(
                                 phase = voicePhase,
                                 inputLevel = voiceInputLevel,
                                 isAvailable = true,
-                                onStart = {
-                                    scope.launch { voiceController.startVoiceOnThread(appModel, threadKey) }
-                                },
+                                onStart = { if (Build.VERSION.SDK_INT >= 33) showDictation = true else startVoice() },
                                 onStop = {
                                     scope.launch { voiceController.stopActiveVoiceSession(appModel) }
                                 },
@@ -1091,14 +1110,8 @@ fun ComposerBar(
                         } else {
                             ComposerCircleButton(
                                 icon = Icons.Default.Mic,
-                                contentDescription = "Voice",
-                                onClick = {
-                                    if (transcriptionManager.hasMicPermission(context)) {
-                                        transcriptionManager.startRecording(context)
-                                    } else {
-                                        micPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
-                                    }
-                                },
+                                contentDescription = "Voice input",
+                                onClick = { if (Build.VERSION.SDK_INT >= 33) showDictation = true else record() },
                             )
                         }
                     }
