@@ -1407,7 +1407,8 @@ private fun WidgetRow(
                 val hasFinalized = webView.getTag(R.id.widget_webview_document) as? Boolean ?: false
                 val shellReady = webView.getTag(R.id.widget_webview_shell_ready) as? Boolean ?: false
                 val escaped = escapeJsString(html)
-                val shouldPush = escaped != lastEscaped || (data.isFinalized && !hasFinalized)
+                val shouldPush = escaped != lastEscaped ||
+                    (data.isFinalized != hasFinalized && (data.isFinalized || html.startsWith("<pre data-molecule>")))
                 if (!shouldPush) return@AndroidView
                 webView.setTag(R.id.widget_webview_last_escaped, escaped)
                 webView.setTag(R.id.widget_webview_document, data.isFinalized)
@@ -1883,6 +1884,7 @@ internal fun wrapWidgetHtml(
         window._setContent = function(html) {
             var root = document.getElementById('root');
             if (!root) return;
+            root.firstElementChild?._disposeMolecule?.();
             if (html.startsWith('<pre data-molecule>')) {
                 var pre = document.createElement('pre');
                 pre.setAttribute('data-molecule', '');

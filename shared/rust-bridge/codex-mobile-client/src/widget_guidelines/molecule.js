@@ -11,8 +11,7 @@
     if (raw.length > 32768 || new TextEncoder().encode(raw).length > 32768) return;
     let model;
     try { model = JSON.parse(raw); } catch { return; }
-    if (!model) return;
-    const {atoms, bonds, frames, axis} = model;
+    const {atoms, bonds, frames, axis} = model ?? {};
     const list = (a, min, max = min) => Array.isArray(a) && a.length >= min && a.length <= max;
     const elements = new Set(("H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr " +
         "Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu " +
@@ -26,12 +25,11 @@
     if (axis != null && highlighted < 0) return;
     const names = new Set();
     for (const frame of frames) {
-        const label = frame?.label;
+        const {label, xyz} = frame ?? {};
         if (typeof label !== "string" || !/[^\s\p{Default_Ignorable_Code_Point}\u2800]/u.test(label) ||
             /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(label) || new TextEncoder().encode(label).length > 48 ||
             names.has(label.trim().normalize())) return;
         names.add(label.trim().normalize());
-        const xyz = frame.xyz;
         if (!list(xyz, atoms.length) || !xyz.every(p => list(p, 3) && p.every(v => Number.isFinite(v) && Math.abs(v) <= 10000)) ||
             bonds.some(([a, b]) => xyz[a].every((v, i) => v === xyz[b][i]))) return;
     }
@@ -67,11 +65,10 @@
         const [from, to] = axis.map(i => atoms[i] + (i + 1));
         note.textContent = "Blue axis · " + from + " → " + to;
         note.style.cssText = "text-align:center;font-size:13px;margin-bottom:8px";
-        box.insertBefore(note, bar);
+        bar.before(note);
     }
     source.replaceWith(box);
-    const mounted = () => box.isConnected && box.parentElement === root && bar.parentElement === box &&
-        select.parentElement === bar && (flat.parentElement === box || gpu?.canvas.parentElement === box);
+    const mounted = () => box.isConnected && box.parentElement === root;
     const colors = {H: 0xb2c4d1, O: 0xe65d49, N: 0x417ad7, C: 0x506880, Cl: 0x21aa8a};
     const tint = i => colors[atoms[i]] ?? 0xbc8032;
     const size = i => atoms[i] === "H" ? 6 : 12;
@@ -149,17 +146,18 @@
         clearTimeout(timer);
         if (script) script.onload = script.onerror = null;
         script?.remove();
-        script = null;
-        if (!gpu) return;
-        gpu.canvas.replaceWith(flat);
-        gpu.dispose();
+        gpu?.canvas.removeEventListener("webglcontextlost", local);
+        gpu?.dispose();
         gpu = null;
     }
-    const observer = new MutationObserver(() => {
-        if (!mounted()) { observer.disconnect(); release(); }
-    });
-    observer.observe(root, {childList:true, subtree:true});
+    // Detach before morphdom can reuse the canvas or its controls for the next widget.
+    box._disposeMolecule = () => {
+        box.remove();
+        shade.onclick = reset.onclick = select.onchange = null;
+        release();
+    };
     function local() {
+        if (mounted() && gpu?.canvas.parentElement === box) gpu.canvas.replaceWith(flat);
         release();
         if (!mounted()) return;
         status.textContent = "Local view. Drag or use arrow keys to rotate.";
@@ -169,7 +167,10 @@
     function start(T) {
         if (!mounted()) return;
         const canvas = create("canvas");
-        const renderer = new T.WebGLRenderer({canvas, alpha:true, antialias:true});
+        const resources = [];
+        function own(resource) { resources.push(resource); return resource; }
+        gpu = {canvas, dispose() { while (resources.length) resources.pop().dispose(); }};
+        const renderer = own(new T.WebGLRenderer({canvas, alpha:true, antialias:true}));
         renderer.setSize(680, 440, false);
         const scene = new T.Scene();
         const camera = new T.OrthographicCamera(-170,170,110,-110,1,800);
@@ -177,15 +178,16 @@
         const light = new T.DirectionalLight(0xfff4e8, 2.6);
         light.position.set(-3,5,4);
         scene.add(light, new T.HemisphereLight(0xf2faff, 0xd3e0eb, 1.8));
-        const material = new T.MeshStandardMaterial({roughness:0.38});
-        const balls = new T.InstancedMesh(new T.SphereGeometry(1,24,16), material, atoms.length);
-        const sticks = new T.InstancedMesh(new T.CylinderGeometry(1,1,1,12,1,true), material, bonds.length);
+        const material = own(new T.MeshStandardMaterial({roughness:0.38}));
+        const mesh = (geometry, count) => own(new T.InstancedMesh(own(geometry), material, count));
+        const balls = mesh(new T.SphereGeometry(1,24,16), atoms.length);
+        const sticks = mesh(new T.CylinderGeometry(1,1,1,12,1,true), bonds.length);
         scene.add(balls, sticks);
         balls.frustumCulled = sticks.frustumCulled = false;
         atoms.forEach((_,i) => balls.setColorAt(i, new T.Color(tint(i))));
         bonds.forEach((_,i) => sticks.setColorAt(i, new T.Color(bondColor(i))));
         const pose = new T.Object3D(), up = new T.Vector3(0,1,0), delta = new T.Vector3();
-        gpu = {canvas, draw(coords) {
+        gpu.draw = coords => {
             coords.forEach((p,i) => {
                 pose.position.fromArray(p);
                 pose.scale.setScalar(size(i));
@@ -203,11 +205,7 @@
             });
             balls.instanceMatrix.needsUpdate = sticks.instanceMatrix.needsUpdate = true;
             renderer.render(scene, camera);
-        }, dispose() {
-            for (const mesh of [balls, sticks]) { mesh.geometry.dispose(); mesh.dispose(); }
-            material.dispose();
-            renderer.dispose();
-        }};
+        };
         wire(canvas);
         canvas.addEventListener("webglcontextlost", local, {once:true});
         flat.replaceWith(canvas);

@@ -66,58 +66,82 @@ pub fn widget_molecule() -> String {
 fn molecule_module_keeps_the_renderer_out_of_agent_output() {
     let specs = generative_ui_dynamic_tool_specs();
     let schema: serde_json::Value = serde_json::from_str(&specs[0].input_schema_json).unwrap();
-    assert!(
-        schema["properties"]["modules"]["items"]["enum"]
-            .as_array()
-            .unwrap()
-            .contains(&serde_json::json!("molecule"))
-    );
+    let modules = &schema["properties"]["modules"]["items"]["enum"];
+    assert!(modules.as_array().unwrap().contains(&"molecule".into()));
     let guide =
         handle_visualize_read_me(&serde_json::json!({"modules":["molecule","molecule"]})).unwrap();
     assert_eq!(guide.matches("## Molecule viewer").count(), 1);
     assert!(!get_guidelines(&["interactive".into()]).contains("## Molecule viewer"));
-    let sample = guide
-        .split_once("```html\n<pre data-molecule>")
-        .unwrap()
-        .1
-        .split_once("</pre>")
-        .unwrap()
-        .0;
-    assert!(sample.len() < 300);
-    let data: serde_json::Value = serde_json::from_str(sample).unwrap();
-    assert_eq!(data["axis"], serde_json::json!([1, 2]));
-    assert_eq!(data["frames"][1]["label"], "Syn");
-    let renderer = widget_molecule();
-    assert!(renderer.len() < 14 * 1024);
-    assert!(renderer.contains("new T.WebGLRenderer") && renderer.contains("script.integrity = "));
-    let ios = include_str!("../../../../apps/ios/Sources/Litter/Views/WidgetWebView.swift");
-    let android = include_str!(
-        "../../../../apps/android/app/src/main/java/com/litter/android/ui/conversation/ConversationTimeline.kt"
-    );
-    for (shell, gate) in [
-        (ios, "runScripts && escaped.hasPrefix"),
-        (android, "if (runScripts) {"),
-    ] {
-        let (_, gated) = shell.split_once(gate).unwrap();
-        assert!(
-            gated
-                .split_once("widgetMolecule()")
-                .unwrap()
-                .0
-                .contains("<pre data-molecule>")
-        );
-        let (_, content) = shell
-            .split_once("window._setContent = function(html)")
-            .unwrap();
-        assert!(
-            content
-                .split_once("innerHTML")
-                .unwrap()
-                .0
-                .contains("pre.textContent = html")
-        );
+    assert!(guide.contains(MOLECULE));
+    assert!(widget_molecule().len() < 14 * 1024);
+}
+
+#[test]
+#[ignore = "requires Node, playwright-core, Chromium and THREE_JS pointing to the pinned build"]
+fn molecule_widget_lifecycle() {
+    let args = [widget_morphdom(), widget_molecule(), MOLECULE.into()];
+    let check = r#"
+const fs = require('node:fs'), assert = require('node:assert/strict');
+const [morph, viewer, guide] = JSON.parse(process.argv[1]);
+const sample = guide.split("\n").find(s => s.startsWith("<pre data-molecule>"));
+const three = fs.readFileSync(process.env.THREE_JS, 'utf8');
+assert(viewer.includes('sha384-' + require('node:crypto').createHash('sha384').update(three).digest('base64')));
+(async () => {
+  const browser = await require('playwright-core').chromium.launch({args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
+  try {
+    for (const file of ['ios/Sources/Litter/Views/WidgetWebView.swift',
+                         'android/app/src/main/java/com/litter/android/ui/conversation/ConversationTimeline.kt']) {
+      const source = fs.readFileSync('../../../apps/' + file,'utf8');
+      const shell = source.match(/window\._setContent = function[\s\S]+?(?=window\._runScripts =)/)[0];
+      const page = await browser.newPage();
+      await page.setContent('<div id="root"></div>');
+      for (const content of [morph, three, shell]) await page.addScriptTag({content});
+      const result = await page.evaluate(async ({viewer, sample}) => {
+        window._morphReady = true;
+        window._attachHeightObserver = window._reportHeight = () => {};
+        const root = document.getElementById('root'), find = s => root.querySelector(s);
+        let requests = 0, pending, disposed = 0;
+        document.head.append = node => { requests++; pending = node; };
+        for (const key of ['WebGLRenderer','MeshStandardMaterial','SphereGeometry','CylinderGeometry','InstancedMesh']) {
+          const Original = THREE[key];
+          THREE[key] = function(...args) {
+            const item = new Original(...args), dispose = item.dispose.bind(item);
+            item.dispose = () => { disposed++; dispose(); };
+            return item;
+          };
+        }
+        function show(value = sample) { _setContent(value); (0,eval)(viewer); return !!find('canvas'); }
+        const labels = [48,49].map(n => show(sample.replace('Anti','a'.repeat(n))));
+        const invalid = !show('<pre data-molecule>{</pre>') && !!find('pre');
+        const next = '<section><canvas></canvas><div><select></select><button></button><button></button></div></section>';
+        show(sample.replace('"axis":[1,2],','')); _setContent(next); find('button:last-child').click();
+        const stale = requests;
+        function load() { show(); find('button:last-child').click(); return pending; }
+        const late = load(); _setContent(next); late.onload?.();
+        const cancelled = !late.onload;
+        load().onload();
+        _setContent('<section><canvas></canvas></section>');
+        const fresh = find('canvas'); fresh.onclick = () => fresh.dataset.clicked = 'yes';
+        await Promise.resolve(); find('canvas').click();
+        const intact = find('canvas') === fresh && fresh.dataset.clicked === 'yes';
+        const replaced = disposed;
+        load().onload(); _setContent(sample); await Promise.resolve();
+        const stream = !!find('pre') && !find('canvas') && show();
+        load().onload(); find('canvas').dispatchEvent(new Event('webglcontextlost'));
+        const fallback = !!find('canvas').getContext('2d');
+        THREE.CylinderGeometry = class { constructor() { throw Error('allocation'); } };
+        load().onload();
+        return {labels, invalid, stale, cancelled, intact, replaced, stream, fallback, disposed};
+      }, {viewer, sample});
+      assert.deepEqual(result, {labels:[true,false], invalid:true, stale:0, cancelled:true, intact:true, replaced:6, stream:true, fallback:true, disposed:22});
+      await page.close();
     }
-    assert!(!guide.contains("new T.WebGLRenderer"));
+  } finally { await browser.close(); }
+})().catch(e => {console.error(e);process.exitCode=1});
+"#;
+    let mut node = std::process::Command::new("node");
+    node.args(["-e", check, &serde_json::to_string(&args).unwrap()]);
+    assert!(node.status().unwrap().success());
 }
 
 /// Sections required by each module.

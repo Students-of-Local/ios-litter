@@ -129,8 +129,10 @@ struct WidgetWebView: UIViewRepresentable {
         coordinator.onStructuredRequest = onStructuredRequest
         coordinator.heightBinding = heightBinding
         let escaped = Self.escapeJS(widgetHTML)
-        guard escaped != coordinator.lastEscapedHTML || (isFinalized && !coordinator.hasFinalized) else { return }
-        if escaped.hasPrefix("<pre data-molecule>") || coordinator.lastEscapedHTML?.hasPrefix("<pre data-molecule>") == true {
+        let molecule = escaped.hasPrefix("<pre data-molecule>")
+        let transition = isFinalized != coordinator.hasFinalized && (isFinalized || molecule)
+        guard escaped != coordinator.lastEscapedHTML || transition else { return }
+        if molecule || coordinator.lastEscapedHTML?.hasPrefix("<pre data-molecule>") == true {
             coordinator.hasFinalized = false
         }
         coordinator.lastEscapedHTML = escaped
@@ -139,6 +141,9 @@ struct WidgetWebView: UIViewRepresentable {
             coordinator.cancelScheduledUpdate()
             coordinator.hasFinalized = true
             coordinator.sendContent(escaped, runScripts: true)
+        } else if molecule && transition {
+            coordinator.cancelScheduledUpdate()
+            coordinator.sendContent(escaped, runScripts: false)
         } else if !isFinalized {
             coordinator.scheduleUpdate(html: escaped)
         }
@@ -480,6 +485,7 @@ struct WidgetWebView: UIViewRepresentable {
     window._setContent = function(html) {
         if (!window._morphReady) { window._pending = html; return; }
         var root = document.getElementById('root');
+        root.firstElementChild?._disposeMolecule?.();
         if (html.startsWith('<pre data-molecule>')) {
             var pre = document.createElement('pre');
             pre.setAttribute('data-molecule', '');
