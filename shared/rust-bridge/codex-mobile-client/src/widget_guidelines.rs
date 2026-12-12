@@ -266,11 +266,21 @@ mod offline_widget_tests {
         let android = include_str!(
             "../../../../apps/android/app/src/main/java/com/litter/android/ui/conversation/ConversationTimeline.kt"
         );
-        for shell in [ios, android] {
+        for (shell, script) in [
+            (ios, r"<script>\(widgetMorphdom())</script>"),
+            (android, "<script>${widgetMorphdom()}</script>"),
+        ] {
             assert!(!shell.contains("cdn.jsdelivr.net/npm/morphdom"));
-            let embedded = shell.find("widgetMorphdom()").expect("local renderer");
-            let ready = shell.find("window._morphReady=true").expect("widget ready");
-            assert!(embedded < ready);
+            let (_, bootstrap) = shell.split_once(script).expect("inline renderer");
+            let (_, ready) = bootstrap
+                .split_once("window._morphReady=true")
+                .expect("ready");
+            let (_, flushed) = ready
+                .split_once("window._setContent(window._pending);window._pending=null;")
+                .expect("initial content");
+            if shell == android {
+                assert!(flushed.starts_with("}__postWidgetMessage({_type:'ready'});"));
+            }
         }
     }
 }
