@@ -182,6 +182,7 @@ fun HomeComposerBar(
     // when they briefly dismiss the keyboard to scroll.
     val imeVisible = WindowInsets.isImeVisible
     val isActive = imeVisible ||
+        showAttachMenu || showSketch ||
         text.isNotBlank() ||
         attachedImage != null ||
         attachedFiles.isNotEmpty() ||
