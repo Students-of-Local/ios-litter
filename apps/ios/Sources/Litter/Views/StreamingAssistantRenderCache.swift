@@ -232,10 +232,18 @@ final class StreamingAssistantRenderCache {
 
         // The splice offset is in bytes. A canonically equivalent String prefix
         // can have a different byte length. Reparse if either buffer is unavailable.
+        var coversMessage = false
         let unchanged = text.utf8.withContiguousStorageIfAvailable { bytes in
             cached.fullText.utf8.withContiguousStorageIfAvailable { prefix in
                 guard let start = bytes.baseAddress, let old = prefix.baseAddress else { return false }
-                return memcmp(start, old, prefix.count) == 0
+                guard memcmp(start, old, prefix.count) == 0 else { return false }
+                if cached.lastMarkdown.utf8.count == offset {
+                    coversMessage = cached.lastMarkdown.utf8.withContiguousStorageIfAvailable {
+                        guard let markdown = $0.baseAddress else { return false }
+                        return markdown == old || memcmp(markdown, old, offset) == 0
+                    } ?? false
+                }
+                return true
             } ?? false
         }
         guard unchanged == true else { return nil }
@@ -252,13 +260,19 @@ final class StreamingAssistantRenderCache {
 
         var suffixSegments = cached.suffixSegments
         guard !suffixSegments.isEmpty else { return nil }
+        let markdown: String
+        if coversMessage, end == raw.count, cached.lastTrailingWhitespace.isEmpty {
+            markdown = text
+        } else {
+            markdown = cached.lastMarkdown + String(decoding: added, as: UTF8.self)
+        }
         let hash = Self.fnv1a(added, seed: cached.lastHash)
         let contentHash = Int(bitPattern: UInt(hash))
         let length = cached.lastLength + added.count
         suffixSegments[suffixSegments.count - 1] = MessageRenderCache.AssistantSegment(
             id: "\(cached.itemId)-\(cached.suffixNamespace)-md-\(cached.lastIndex)-\(length)-\(contentHash)",
             kind: .markdown(
-                cached.lastMarkdown + String(decoding: added, as: UTF8.self),
+                markdown,
                 stableIdentity(
                     itemId: cached.itemId,
                     namespace: cached.suffixNamespace,

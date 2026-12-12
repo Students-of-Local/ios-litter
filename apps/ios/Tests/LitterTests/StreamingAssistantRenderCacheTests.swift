@@ -100,6 +100,21 @@ final class StreamingAssistantRenderCacheTests: XCTestCase {
         XCTAssertEqual(renderedContent(streamed), renderedContent(cold))
     }
 
+    func testWholeMessageAppendsPreserveTrimmedAndSplitBlocks() {
+        let cache = StreamingAssistantRenderCache.shared
+        for start in ["A plain message", "  Indented", "First\n\nSecond", "Café"] {
+            cache.reset()
+            var text = start
+            _ = cache.segments(itemId: "stream", text: text)
+            for (index, token) in [" grows", "  ", "again", " now "].enumerated() {
+                text += token
+                let streamed = cache.segments(itemId: "stream", text: text)
+                let cold = cache.segments(itemId: "cold-\(index)", text: text)
+                XCTAssertEqual(renderedContent(streamed), renderedContent(cold))
+            }
+        }
+    }
+
     func testMiddleCorrectionsAndNewLinesMatchColdParse() {
         let padding = String(repeating: "abc ", count: 20)
         let original = padding + "old " + padding
