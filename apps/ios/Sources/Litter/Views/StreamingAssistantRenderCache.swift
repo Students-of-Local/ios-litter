@@ -213,6 +213,7 @@ final class StreamingAssistantRenderCache {
         let offset = cached.fullText.utf8.count
         guard cached.lastCanAbsorbAppend,
               !cached.containsURLScheme,
+              !cached.fullText.hasSuffix("\\"),
               text.utf8.count > offset
         else { return nil }
 
@@ -312,21 +313,17 @@ final class StreamingAssistantRenderCache {
     /// A trailing newline puts the next token on a new line, so the existing
     /// final chunk cannot absorb it. Limit the scan on long whitespace runs.
     private nonisolated static func trailingChunkWhitespace(_ text: String, limit: Int = 4096) -> String? {
-        var whitespace: [UInt8] = []
-        var scanned = 0
-        for byte in text.utf8.reversed() {
-            scanned += 1
-            if scanned > limit { return nil }
-            switch byte {
-            case 0x0A:
-                return nil
-            case 0x20, 0x09, 0x0D:
-                whitespace.append(byte)
-            default:
-                return String(decoding: whitespace.reversed(), as: UTF8.self)
+        var count = 0
+        for scalar in text.unicodeScalars.reversed() {
+            if scalar == " " || scalar == "\t" {
+                count += 1
+                if count >= limit { return nil }
+            } else {
+                guard !CharacterSet.whitespacesAndNewlines.contains(scalar) else { return nil }
+                break
             }
         }
-        return String(decoding: whitespace.reversed(), as: UTF8.self)
+        return String(text.unicodeScalars.suffix(count))
     }
 
     /// FNV-1a over `bytes`, seeded with a previous result so a chunk's hash can

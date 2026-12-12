@@ -91,6 +91,15 @@ final class StreamingAssistantRenderCacheTests: XCTestCase {
         }
     }
 
+    func testMathDelimiterSplitAcrossUpdatesMatchesColdParse() {
+        let cache = StreamingAssistantRenderCache.shared
+        let partial = "Inline \\(a+b\\"
+        _ = cache.segments(itemId: "stream", text: partial)
+        let streamed = cache.segments(itemId: "stream", text: partial + ")")
+        let cold = cache.segments(itemId: "cold", text: partial + ")")
+        XCTAssertEqual(renderedContent(streamed), renderedContent(cold))
+    }
+
     func testMiddleCorrectionsAndNewLinesMatchColdParse() {
         let padding = String(repeating: "abc ", count: 20)
         let original = padding + "old " + padding
@@ -100,6 +109,7 @@ final class StreamingAssistantRenderCacheTests: XCTestCase {
             (original, corrected + "more"),
             (original + "\n", original + "\nmore"),
             (original + "\n\n  ", original + "\n\n  more"),
+            (original + "\n\u{00A0}", original + "\n\u{00A0}more"),
         ]
 
         let cache = StreamingAssistantRenderCache.shared
