@@ -1502,6 +1502,7 @@ private struct CanviSettings: View {
             Section("Open in browser") {
                 gallery("Whiteboards", "scribble", links.whiteboard, links.origin)
                 gallery("Designs", "square.on.square", links.design, links.origin)
+                gallery("Slides", "rectangle.on.rectangle", links.slides, links.origin)
                 gallery("Documents", "doc.text", links.document, links.origin)
             }
         } else if !address.isEmpty {

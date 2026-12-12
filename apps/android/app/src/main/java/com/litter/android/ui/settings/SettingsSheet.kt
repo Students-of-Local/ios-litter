@@ -12,7 +12,6 @@ import uniffi.codex_mobile_client.AppServerTransportState
 import com.litter.android.state.displayLabel
 import com.litter.android.ui.LitterRadius
 import android.content.Context
-import android.content.pm.PackageManager
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import uniffi.codex_mobile_client.canvasGalleries
@@ -2063,7 +2062,7 @@ private fun FontRow(name: String, fontFamily: FontFamily, isSelected: Boolean, o
 private fun CanviSettings() {
     val context = LocalContext.current
     var showing by remember { mutableStateOf(false) }
-    SettingsRow("Canvi", subtitle = "Whiteboards, designs and documents", onClick = { showing = true })
+    SettingsRow("Canvi", subtitle = "Whiteboards, designs, slides and documents", onClick = { showing = true })
     if (!showing) return
 
     val prefs = remember(context) { context.getSharedPreferences("canvi", 0) }
@@ -2073,16 +2072,10 @@ private fun CanviSettings() {
     var failed by remember { mutableStateOf(false) }
     fun open(link: String, origin: String? = null) {
         try {
-            val generic = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.invalid/"))
-            val flags = PackageManager.MATCH_DEFAULT_ONLY or PackageManager.GET_RESOLVED_FILTER
-            val browser = context.packageManager.resolveActivity(generic, flags)
-            if (browser == null || browser.filter?.countDataAuthorities() != 0) {
-                failed = true
-                return
-            }
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)).setClassName(
-                browser.activityInfo.packageName, browser.activityInfo.name,
-            ))
+            val view = Intent(Intent.ACTION_VIEW, Uri.parse(link))
+            view.selector = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.invalid/"))
+                .addCategory(Intent.CATEGORY_BROWSABLE)
+            context.startActivity(view)
             if (origin != null) {
                 prefs.edit().putString("origin", origin).apply()
                 showing = false
@@ -2111,6 +2104,7 @@ private fun CanviSettings() {
                 if (links != null) {
                     TextButton(onClick = { open(links.whiteboard, links.origin) }) { Text("Whiteboards") }
                     TextButton(onClick = { open(links.design, links.origin) }) { Text("Designs") }
+                    TextButton(onClick = { open(links.slides, links.origin) }) { Text("Slides") }
                     TextButton(onClick = { open(links.document, links.origin) }) { Text("Documents") }
                 } else if (address.isNotEmpty()) {
                     Text("Enter an HTTPS server address without a path or sign-in details.")

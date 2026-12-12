@@ -4,6 +4,7 @@ pub struct CanvasGalleries {
     pub whiteboard: String,
     pub design: String,
     pub document: String,
+    pub slides: String,
 }
 
 #[uniffi::export]
@@ -32,6 +33,7 @@ pub fn canvas_galleries(address: String) -> Option<CanvasGalleries> {
     Some(CanvasGalleries {
         whiteboard: format!("{origin}/?type=whiteboard"),
         design: format!("{origin}/?type=design"),
+        slides: format!("{origin}/?type=slides"),
         document: format!("{origin}/?type=doc"),
         origin,
     })
@@ -50,6 +52,7 @@ mod tests {
             "https://canvi.team.ts.net:8443/?type=whiteboard"
         );
         assert_eq!(links.design, "https://canvi.team.ts.net:8443/?type=design");
+        assert_eq!(links.slides, "https://canvi.team.ts.net:8443/?type=slides");
         assert_eq!(links.document, "https://canvi.team.ts.net:8443/?type=doc");
         assert_eq!(
             canvas_galleries("https://example.org:443".into())
