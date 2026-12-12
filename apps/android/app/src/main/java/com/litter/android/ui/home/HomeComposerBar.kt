@@ -82,8 +82,8 @@ import com.litter.android.state.VoiceTranscriptionManager
 import com.litter.android.ui.LitterTextStyle
 import com.litter.android.ui.LocalAppModel
 import com.litter.android.ui.LitterTheme
-import com.litter.android.ui.conversation.ComposerSketch
 import com.litter.android.ui.scaled
+import com.litter.android.ui.conversation.ComposerSketch
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.launch
 import uniffi.codex_mobile_client.AppProject
