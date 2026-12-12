@@ -28,6 +28,7 @@ Current automated checks:
 | Area | Hybrid runtime |
 |---|---|
 | App launch | App launches and can start a local bridge-backed session |
+| Draft media | In Home and a conversation pick an MP3 and MP4. Expand each and check play, pause, elapsed time and seek. A nonseekable provider must disable seeking. Unknown duration must be apparent. A document or playlist has no media control. Revoke a grant after selection and check for an error. Remove, switch recordings or threads, then background and resume. Playback must stay stopped and the draft must remain removable. A selected cloud provider can fetch its own content. Device checks pending. |
 | Connect local/on-device | Success (`ServerConfig.local`) |
 | Connect remote server | Success |
 | Manual or saved SSH server | Prompts for SSH credentials, connects through SSH port forwarding, and never attempts `ws://host:22` directly |
