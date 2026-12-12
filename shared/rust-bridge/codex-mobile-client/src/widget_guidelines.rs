@@ -240,3 +240,47 @@ pub(crate) fn show_widget_tool_spec() -> AppDynamicToolSpec {
         defer_loading: false,
     }
 }
+
+/// Same pinned UMD build previously loaded from jsDelivr. Include its MIT notice in both apps.
+#[uniffi::export]
+pub fn widget_morphdom() -> String {
+    concat!(
+        "/*! morphdom 2.7.4\n",
+        include_str!("widget_guidelines/morphdom-LICENSE"),
+        "*/\n",
+        include_str!("widget_guidelines/morphdom-2.7.4.min.js")
+    )
+    .into()
+}
+
+#[cfg(test)]
+mod offline_widget_tests {
+    #[test]
+    fn both_widget_shells_load_the_pinned_renderer_locally() {
+        let renderer = super::widget_morphdom();
+        assert!(renderer.contains("global.morphdom=factory()"));
+        assert!(renderer.contains("Permission is hereby granted"));
+        assert!(renderer.len() < 14 * 1024);
+        assert!(!renderer.to_ascii_lowercase().contains("</script"));
+        let ios = include_str!("../../../../apps/ios/Sources/Litter/Views/WidgetWebView.swift");
+        let android = include_str!(
+            "../../../../apps/android/app/src/main/java/com/litter/android/ui/conversation/ConversationTimeline.kt"
+        );
+        for (shell, script) in [
+            (ios, r"<script>\(widgetMorphdom())</script>"),
+            (android, "<script>${widgetMorphdom()}</script>"),
+        ] {
+            assert!(!shell.contains("cdn.jsdelivr.net/npm/morphdom"));
+            let (_, bootstrap) = shell.split_once(script).expect("inline renderer");
+            let (_, ready) = bootstrap
+                .split_once("window._morphReady=true")
+                .expect("ready");
+            let (_, flushed) = ready
+                .split_once("window._setContent(window._pending);window._pending=null;")
+                .expect("initial content");
+            if shell == android {
+                assert!(flushed.starts_with("}__postWidgetMessage({_type:'ready'});"));
+            }
+        }
+    }
+}
