@@ -1,3 +1,4 @@
+import UniformTypeIdentifiers
 import SwiftUI
 import WebKit
 
@@ -27,11 +28,14 @@ struct CodeBlockView: View {
                             .litterFont(.subheadline, weight: .medium)
                             .frame(minHeight: 44)
                     }
-                    ShareLink(item: code) {
-                        Image(systemName: "square.and.arrow.up")
-                            .frame(width: 44, height: 44)
+                    let icon = Image(systemName: "square.and.arrow.up")
+                        .frame(width: 44, height: 44)
+                    if kind == "SVG" {
+                        SVGShare(code: code, icon: icon)
+                    } else {
+                        ShareLink(item: code) { icon }
+                            .accessibilityLabel("Share source")
                     }
-                    .accessibilityLabel("Share source")
                 }
                 .padding(.leading, 12)
                 .tint(LitterTheme.accent)
@@ -75,6 +79,51 @@ struct CodeBlockView: View {
         .background(LitterTheme.codeBackground.opacity(0.8))
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .modifier(GlassRectModifier(cornerRadius: 8))
+    }
+}
+
+private struct SVGArtwork: Transferable {
+    let source: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .svg) { Data($0.source.utf8) }
+    }
+}
+
+private struct SVGShare<Icon: View>: View {
+    let code: String
+    let icon: Icon
+    @State private var selection: SVGArtwork?
+    @State private var confirming = false
+    @State private var exporting = false
+    @State private var failed = false
+
+    var body: some View {
+        Menu {
+            ShareLink(item: code) { Label("Share source text", systemImage: "text.alignleft") }
+            Button {
+                selection = SVGArtwork(source: code)
+                confirming = true
+            } label: {
+                Label("Save SVG…", systemImage: "arrow.down.doc")
+            }
+        } label: { icon }
+        .accessibilityLabel("Share source or save SVG")
+        .confirmationDialog("Save SVG source?", isPresented: $confirming, titleVisibility: .visible) {
+            Button("Save SVG…") { exporting = true }
+            Button("Cancel", role: .cancel) { selection = nil }
+        } message: {
+            Text("Opening the file outside Preview can run scripts or load external content.")
+        }
+        .fileExporter(isPresented: $exporting, item: selection, contentTypes: [.svg], defaultFilename: "Artwork.svg") { result in
+            selection = nil
+            if case .failure = result { failed = true }
+        } onCancellation: {
+            selection = nil
+        }
+        .alert("Couldn’t save SVG", isPresented: $failed) {
+            Button("OK", role: .cancel) {}
+        }
     }
 }
 

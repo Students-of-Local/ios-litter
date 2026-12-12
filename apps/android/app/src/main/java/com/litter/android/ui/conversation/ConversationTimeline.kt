@@ -3,6 +3,9 @@ package com.litter.android.ui.conversation
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import com.sigkitten.litter.android.R
 import androidx.compose.foundation.ExperimentalFoundationApi
 import android.net.Uri
@@ -98,6 +101,8 @@ import com.litter.android.ui.LocalTextScale
 import com.litter.android.ui.scaled
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import uniffi.codex_mobile_client.AppMessageRenderBlock
@@ -2050,14 +2055,19 @@ private fun CodeBlockSegment(
                 }) {
                     Text(if (document == null) "Preview" else "Code", color = LitterTheme.accent)
                 }
-                IconButton(onClick = {
+                val shareText = {
                     val share = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"
                         putExtra(Intent.EXTRA_TEXT, code)
                     }
                     context.startActivity(Intent.createChooser(share, "Share source"))
-                }) {
-                    Icon(Icons.Default.Share, "Share source", tint = LitterTheme.textSecondary)
+                }
+                if (kind == "SVG") {
+                    SvgShare(code, shareText)
+                } else {
+                    IconButton(onClick = shareText) {
+                        Icon(Icons.Default.Share, "Share source", tint = LitterTheme.textSecondary)
+                    }
                 }
             }
             val html = document
@@ -2118,6 +2128,83 @@ private fun CodeBlockSegment(
             }
         }
     }
+}
+
+@Composable
+private fun SvgShare(code: String, shareText: () -> Unit) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    Box {
+        IconButton(onClick = { open = true }) {
+            Icon(Icons.Default.Share, "Share source or save SVG", tint = LitterTheme.textSecondary)
+        }
+        if (!open) return@Box
+        val context = LocalContext.current
+        var picking by rememberSaveable { mutableStateOf(false) }
+        var selected by remember { mutableStateOf<String?>(null) }
+        fun failed() {
+            Toast.makeText(context, "Couldn’t save SVG. Try again.", Toast.LENGTH_LONG).show()
+        }
+        val picker = rememberLauncherForActivityResult(
+            remember { ActivityResultContracts.CreateDocument("image/svg+xml") },
+        ) { uri ->
+            val source = selected
+            selected = null
+            picking = false
+            open = false
+            when {
+                uri == null -> Unit
+                source == null || uri.scheme != "content" -> failed()
+                else -> scope.launch {
+                    val saved = withContext(Dispatchers.IO) {
+                        writeSvg(source) { context.contentResolver.openOutputStream(uri, "wt") }
+                    }
+                    if (!saved) failed()
+                }
+            }
+        }
+        DropdownMenu(expanded = !picking, onDismissRequest = { open = false }) {
+            DropdownMenuItem(
+                text = { Text("Share source text") },
+                onClick = {
+                    open = false
+                    shareText()
+                },
+            )
+            DropdownMenuItem(
+                text = {
+                    Column {
+                        Text("Save SVG…")
+                        Text(
+                            "Opening the file outside Preview can run scripts or load external content.",
+                            style = LitterType.meta,
+                            color = LitterTheme.textSecondary,
+                        )
+                    }
+                },
+                onClick = {
+                    selected = code
+                    picking = true
+                    try {
+                        picker.launch("Artwork.svg")
+                    } catch (_: RuntimeException) {
+                        selected = null
+                        picking = false
+                        open = false
+                        failed()
+                    }
+                },
+            )
+        }
+    }
+}
+
+private fun writeSvg(source: String, open: () -> java.io.OutputStream?): Boolean = try {
+    open()?.use { it.write(source.toByteArray(Charsets.UTF_8)) } != null
+} catch (_: java.io.IOException) {
+    false
+} catch (_: RuntimeException) {
+    false
 }
 
 private fun previewKind(language: String?, code: String): String? {
