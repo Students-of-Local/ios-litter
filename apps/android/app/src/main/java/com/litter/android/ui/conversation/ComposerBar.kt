@@ -1,9 +1,12 @@
 package com.litter.android.ui.conversation
 
+import android.content.ContentResolver
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -40,6 +43,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -98,6 +102,7 @@ import com.litter.android.state.ampReasoningEffortLocked
 import com.litter.android.state.supportedDefaultReasoningEffort
 import com.litter.android.util.LLog
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import uniffi.codex_mobile_client.AuthStatusRequest
@@ -119,6 +124,7 @@ import com.litter.android.ui.common.modelPickerDisplayName
 import com.litter.android.ui.scaled
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import uniffi.codex_mobile_client.ThreadKey
 import uniffi.codex_mobile_client.AppInterruptTurnRequest
 import uniffi.codex_mobile_client.AppQueuedFollowUpKind
@@ -1612,8 +1618,23 @@ private fun AttachmentActionRow(
     }
 }
 
+internal fun ComposerFileAttachment.previewIntent(): Intent? {
+    val uri = pickedUri ?: return null
+    if (uri.scheme != "content" || uri.authority.isNullOrBlank() || uri.toString() != path) return null
+    return Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+}
+
+internal fun ContentResolver.canOpenForPreview(uri: Uri): Boolean =
+    try {
+        openAssetFileDescriptor(uri, "r")?.use { true } ?: false
+    } catch (_: java.io.IOException) {
+        false
+    } catch (_: RuntimeException) {
+        false
+    }
+
 @Composable
-private fun ComposerFileAttachmentRow(
+internal fun ComposerFileAttachmentRow(
     attachment: ComposerFileAttachment,
     onRemove: () -> Unit,
 ) {
@@ -1626,13 +1647,43 @@ private fun ComposerFileAttachmentRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(
-            text = "FILE",
-            color = LitterTheme.accent,
-            fontSize = LitterTextStyle.footnote.scaled,
-            fontWeight = FontWeight.SemiBold,
-            fontFamily = BerkeleyMono,
-        )
+        val preview = remember(attachment) { attachment.previewIntent() }
+        if (preview != null) {
+            val context = LocalContext.current
+            var opening by remember(attachment) { mutableStateOf(false) }
+            if (opening) {
+                LaunchedEffect(attachment) {
+                    val readable = withContext(Dispatchers.IO) {
+                        context.contentResolver.canOpenForPreview(requireNotNull(preview.data))
+                    }
+                    opening = false
+                    if (readable) {
+                        try {
+                            context.startActivity(Intent.createChooser(preview, "Open with"))
+                            return@LaunchedEffect
+                        } catch (_: RuntimeException) {
+                            // The provider or viewer may have disappeared after the read check.
+                        }
+                    }
+                    Toast.makeText(context, "Could not open this file.", Toast.LENGTH_SHORT).show()
+                }
+            }
+            IconButton(enabled = !opening, onClick = { opening = true }) {
+                Icon(
+                    Icons.AutoMirrored.Filled.OpenInNew,
+                    contentDescription = "Open ${attachment.label} with another app",
+                    tint = LitterTheme.accent,
+                )
+            }
+        } else {
+            Text(
+                text = "FILE",
+                color = LitterTheme.accent,
+                fontSize = LitterTextStyle.footnote.scaled,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = BerkeleyMono,
+            )
+        }
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = attachment.label,
@@ -1650,13 +1701,10 @@ private fun ComposerFileAttachmentRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        IconButton(
-            onClick = onRemove,
-            modifier = Modifier.size(28.dp),
-        ) {
+        IconButton(onClick = onRemove) {
             Icon(
                 Icons.Default.Close,
-                contentDescription = "Remove file",
+                contentDescription = "Remove file ${attachment.label}",
                 tint = LitterTheme.textMuted,
                 modifier = Modifier.size(14.dp),
             )
@@ -1691,18 +1739,25 @@ private fun composerInsertionText(insertion: String, text: String, start: Int, e
     return replacement
 }
 
-private sealed interface PickedComposerAttachment {
+internal sealed interface PickedComposerAttachment {
     data class Image(val attachment: ComposerImageAttachment) : PickedComposerAttachment
     data class File(val attachment: ComposerFileAttachment) : PickedComposerAttachment
 }
 
-private fun readPickedComposerAttachment(
+internal fun readPickedComposerAttachment(
     context: android.content.Context,
     uri: Uri,
 ): PickedComposerAttachment? {
     val resolver = context.contentResolver
-    val displayName = resolver.displayName(uri) ?: uri.lastPathSegment ?: "selected-file"
-    val mimeType = resolver.getType(uri).orEmpty()
+    val displayName: String
+    val mimeType: String
+    try {
+        displayName = resolver.displayName(uri) ?: uri.lastPathSegment ?: "selected-file"
+        mimeType = resolver.getType(uri).orEmpty()
+    } catch (_: RuntimeException) {
+        Toast.makeText(context, "Could not access this file.", Toast.LENGTH_SHORT).show()
+        return null
+    }
     if (isSupportedImageFile(displayName, mimeType)) {
         readAttachmentFromUri(context, uri)?.let { return PickedComposerAttachment.Image(it) }
     }
@@ -1710,6 +1765,7 @@ private fun readPickedComposerAttachment(
         ComposerFileAttachment(
             label = displayName.substringBeforeLast('.', displayName),
             path = uri.toString(),
+            pickedUri = uri,
         ),
     )
 }

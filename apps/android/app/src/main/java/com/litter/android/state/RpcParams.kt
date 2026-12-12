@@ -1,5 +1,6 @@
 package com.litter.android.state
 
+import android.net.Uri
 import uniffi.codex_mobile_client.AppAskForApproval
 import uniffi.codex_mobile_client.AppForkThreadFromMessageRequest
 import uniffi.codex_mobile_client.AppForkThreadRequest
@@ -28,6 +29,7 @@ data class ComposerImageAttachment(
 data class ComposerFileAttachment(
     val label: String,
     val path: String,
+    val pickedUri: Uri? = null,
 )
 
 /**

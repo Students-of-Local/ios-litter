@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -69,7 +68,6 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.litter.android.state.AppComposerPayload
@@ -80,6 +78,9 @@ import com.litter.android.state.VoiceTranscriptionManager
 import com.litter.android.ui.LitterTextStyle
 import com.litter.android.ui.LocalAppModel
 import com.litter.android.ui.LitterTheme
+import com.litter.android.ui.conversation.ComposerFileAttachmentRow
+import com.litter.android.ui.conversation.PickedComposerAttachment
+import com.litter.android.ui.conversation.readPickedComposerAttachment
 import com.litter.android.ui.scaled
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.launch
@@ -87,13 +88,6 @@ import uniffi.codex_mobile_client.AppProject
 import uniffi.codex_mobile_client.AuthStatusRequest
 import uniffi.codex_mobile_client.ReasoningEffort
 import uniffi.codex_mobile_client.ThreadKey
-
-private val SUPPORTED_IMAGE_FILE_MIME_TYPES = arrayOf(
-    "image/png",
-    "image/jpeg",
-    "image/gif",
-    "image/webp",
-)
 
 private val ALL_FILE_MIME_TYPES = arrayOf("*/*")
 
@@ -339,7 +333,7 @@ fun HomeComposerBar(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 attachedFiles.forEach { file ->
-                    HomeFileAttachmentRow(
+                    ComposerFileAttachmentRow(
                         attachment = file,
                         onRemove = {
                             attachedFiles = attachedFiles.filterNot { it == file }
@@ -559,56 +553,6 @@ private fun HomeAttachmentActionRow(
     }
 }
 
-@Composable
-private fun HomeFileAttachmentRow(
-    attachment: ComposerFileAttachment,
-    onRemove: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(LitterTheme.codeBackground.copy(alpha = 0.72f), RoundedCornerShape(10.dp))
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = "FILE",
-            color = LitterTheme.accent,
-            fontSize = LitterTextStyle.caption2.scaled,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Spacer(Modifier.width(8.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = attachment.label,
-                color = LitterTheme.textPrimary,
-                fontSize = LitterTextStyle.caption.scaled,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = attachment.path,
-                color = LitterTheme.textMuted,
-                fontSize = LitterTextStyle.caption2.scaled,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        IconButton(
-            onClick = onRemove,
-            modifier = Modifier.size(28.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Default.Close,
-                contentDescription = "Remove file",
-                tint = LitterTheme.textMuted,
-                modifier = Modifier.size(14.dp),
-            )
-        }
-    }
-}
-
 private fun insertHomeComposerTranscript(current: TextFieldValue, transcript: String): TextFieldValue {
     val insertion = transcript.trim()
     if (insertion.isEmpty()) return current
@@ -638,46 +582,6 @@ private fun homeComposerInsertionText(insertion: String, text: String, start: In
 
 private fun reasoningEffortFromServerValue(value: String): ReasoningEffort? =
     uniffi.codex_mobile_client.reasoningEffortFromWireValue(value)
-
-
-private sealed interface PickedComposerAttachment {
-    data class Image(val attachment: ComposerImageAttachment) : PickedComposerAttachment
-    data class File(val attachment: ComposerFileAttachment) : PickedComposerAttachment
-}
-
-private fun readPickedComposerAttachment(
-    context: Context,
-    uri: Uri,
-): PickedComposerAttachment? {
-    val resolver = context.contentResolver
-    val displayName = resolver.displayName(uri) ?: uri.lastPathSegment ?: "selected-file"
-    val mimeType = resolver.getType(uri).orEmpty()
-    if (isSupportedImageFile(displayName, mimeType)) {
-        readAttachmentFromUri(context, uri)?.let { return PickedComposerAttachment.Image(it) }
-    }
-    return PickedComposerAttachment.File(
-        ComposerFileAttachment(
-            label = displayName.substringBeforeLast('.', displayName),
-            path = uri.toString(),
-        ),
-    )
-}
-
-private fun android.content.ContentResolver.displayName(uri: Uri): String? =
-    query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-        if (!cursor.moveToFirst()) return@use null
-        val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-        if (index < 0) null else cursor.getString(index)
-    }
-
-private fun isSupportedImageFile(displayName: String, mimeType: String): Boolean {
-    val normalizedMimeType = mimeType.lowercase()
-    if (SUPPORTED_IMAGE_FILE_MIME_TYPES.any { it == normalizedMimeType }) {
-        return true
-    }
-    val extension = displayName.substringAfterLast('.', missingDelimiterValue = "").lowercase()
-    return extension in setOf("png", "jpg", "jpeg", "gif", "webp")
-}
 
 private fun readAttachmentFromUri(context: Context, uri: Uri): ComposerImageAttachment? {
     val resolver = context.contentResolver
