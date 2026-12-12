@@ -1508,6 +1508,13 @@ private struct CanviSettings: View {
         } else if !address.isEmpty {
             Text("Enter an HTTPS server address without a path or sign-in details.")
         }
+        DisclosureGroup("Share with a team or publish a site") {
+            Text("In Share, set Everyone on the tailnet to no access. Add each teammate by email. Use comment for feedback or edit for trusted designers.")
+            Text("In your browser, choose Export > Static site publishing on a document, sheet or page. Inspect the ZIP before uploading. Published copies can be public and do not inherit Canvi permissions.")
+            Button("Open Cloudflare Workers & Pages") {
+                open("https://dash.cloudflare.com/?to=/:account/workers-and-pages", origin: nil)
+            }
+        }
         Button("Set up Canvi with Tailscale") {
             open("https://canvi.sybilsolutions.ai/#setup", origin: nil)
         }

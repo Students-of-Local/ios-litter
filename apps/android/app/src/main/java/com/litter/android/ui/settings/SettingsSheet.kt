@@ -2109,6 +2109,17 @@ private fun CanviSettings() {
                 } else if (address.isNotEmpty()) {
                     Text("Enter an HTTPS server address without a path or sign-in details.")
                 }
+                var sharing by remember { mutableStateOf(false) }
+                TextButton(onClick = { sharing = !sharing }) {
+                    Text(if (sharing) "Hide sharing options" else "Share with a team or publish a site")
+                }
+                if (sharing) {
+                    Text("In Share, set Everyone on the tailnet to no access. Add each teammate by email. Use comment for feedback or edit for trusted designers.")
+                    Text("In your browser, choose Export > Static site publishing on a document, sheet or page. Inspect the ZIP before uploading. Published copies can be public and do not inherit Canvi permissions.")
+                    TextButton(onClick = { open("https://dash.cloudflare.com/?to=/:account/workers-and-pages") }) {
+                        Text("Open Cloudflare Workers & Pages")
+                    }
+                }
                 TextButton(onClick = { open("https://canvi.sybilsolutions.ai/#setup") }) { Text("Set up Canvi with Tailscale") }
                 if (failed) Text("Couldn’t open the browser.")
             }
