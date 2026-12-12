@@ -10,7 +10,7 @@ disposable Tentmaker runners with the extra `litter` label.
 - Both Mac jobs need Apple silicon, the `ios` label, Xcode 26.3 with an
   iPhone simulator, xcodegen, meson, ninja, llvm and lld.
 - The Linux x64 job needs the `android` label, Android SDK 36, build tools
-  36.0.0, NDK 30.0.14904198, platform tools, cargo-ndk and the packages
+  36.0.0, `ANDROID_HOME` pointing to that SDK, NDK 30.0.14904198, platform tools, cargo-ndk and the packages
   listed in the workflow's system dependency step.
 
 Unset either variable to return that platform to hosted runners.

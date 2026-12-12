@@ -257,9 +257,7 @@ jobs:
         run: env -u RUSTC_WRAPPER cargo install cargo-ndk --locked
 
       - name: Build Rust JNI libs
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/30.0.14904198
-        run: make rust-android
+        run: ANDROID_NDK_HOME="${ANDROID_HOME:?}/ndk/30.0.14904198" make rust-android
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v5
@@ -370,8 +368,8 @@ jobs:
             xcrun simctl list devices available | awk -F '[()]' '
               /^-- iOS / { ios=1; next }
               /^--/ { ios=0 }
-              ios && /iPhone 17 Pro \(/ { first=$2; exit }
-              ios && /iPhone/ && first == "" { first=$2 }
+              ios && /^[[:space:]]*iPhone 17 Pro \(/ { first=$(NF-3); exit }
+              ios && /iPhone/ && first == "" { first=$(NF-3) }
               END {
                 if (first != "") {
                   print first
