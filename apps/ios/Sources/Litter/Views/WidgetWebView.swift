@@ -522,8 +522,8 @@ struct WidgetWebView: UIViewRepresentable {
         window.webkit.messageHandlers.widget.postMessage({_type:'openLink', url: url});
     };
     </script>
-    <script src="https://cdn.jsdelivr.net/npm/morphdom@2.7.4/dist/morphdom-umd.min.js"
-        onload="window._morphReady=true;if(window._pending){window._setContent(window._pending);window._pending=null;}"></script>
+    <script>\(widgetMorphdom())</script>
+    <script>window._morphReady=true;if(window._pending){window._setContent(window._pending);window._pending=null;}</script>
     </body></html>
     """
     }

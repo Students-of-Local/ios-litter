@@ -102,6 +102,7 @@ import uniffi.codex_mobile_client.AppOperationStatus
 import uniffi.codex_mobile_client.HydratedConversationItem
 import uniffi.codex_mobile_client.HydratedConversationItemContent
 import uniffi.codex_mobile_client.HydratedPlanStepStatus
+import uniffi.codex_mobile_client.widgetMorphdom
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
@@ -1936,8 +1937,8 @@ internal fun wrapWidgetHtml(
             __postWidgetMessage({_type:'openLink', url: url});
         };
         </script>
-        <script src="https://cdn.jsdelivr.net/npm/morphdom@2.7.4/dist/morphdom-umd.min.js"
-            onload="window._morphReady=true;if(window._pending){window._setContent(window._pending);window._pending=null;}__postWidgetMessage({_type:'ready'});"></script>
+        <script>${widgetMorphdom()}</script>
+        <script>window._morphReady=true;if(window._pending){window._setContent(window._pending);window._pending=null;}__postWidgetMessage({_type:'ready'});</script>
         </body></html>
     """.trimIndent()
 }
