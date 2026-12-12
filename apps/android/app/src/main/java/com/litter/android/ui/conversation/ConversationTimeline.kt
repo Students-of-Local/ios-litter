@@ -2063,12 +2063,23 @@ private fun CodeBlockSegment(
             val html = document
             if (html != null) {
                 AndroidView(
-                    factory = { offlinePreview(it, html) },
+                    factory = { context ->
+                        try {
+                            offlinePreview(context, html)
+                        } catch (_: RuntimeException) {
+                            android.widget.TextView(context).apply {
+                                text = "Preview unavailable"
+                                gravity = android.view.Gravity.CENTER
+                            }
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth().height(300.dp).clip(LitterRadius.raisedShape),
                     onReset = null,
                     onRelease = {
-                        it.stopLoading()
-                        it.destroy()
+                        if (it is WebView) {
+                            it.stopLoading()
+                            it.destroy()
+                        }
                     },
                 )
                 return@Column

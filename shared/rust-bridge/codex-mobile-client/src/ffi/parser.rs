@@ -92,6 +92,7 @@ mod tests {
     #[test]
     fn preserves_inline_animation() {
         let html = preview_document(r#"<svg><animate dur="2s"/></svg>"#, true);
+        assert!(html.contains("svg:only-child"));
         assert!(html.contains("&lt;animate dur=&quot;2s&quot;/&gt;"));
     }
 }
