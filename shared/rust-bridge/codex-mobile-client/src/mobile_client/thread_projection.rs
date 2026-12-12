@@ -247,7 +247,7 @@ pub(super) fn queued_follow_up_message_json_from_inputs(
                 text_elements = current_elements.clone();
             }
             upstream::UserInput::Image { url, .. } => {
-                remote_image_urls.push(url.clone());
+                remote_image_urls.push(url);
             }
             upstream::UserInput::LocalImage { path, .. } => {
                 let placeholder = format!("[Image #{}]", local_images.len() + 1);

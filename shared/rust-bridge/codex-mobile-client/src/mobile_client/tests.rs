@@ -2546,6 +2546,31 @@ mod mobile_client_tests {
         );
     }
 
+    #[tokio::test]
+    async fn queued_image_preserves_the_data_uri_without_sending_a_request() {
+        let (client, key, calls) = client_with_running_turn();
+        let url = "data:image/png;base64,AAEC+/8=";
+        let mut params = interrupt_test_params("thread-1", "caption");
+        params.input.push(upstream::UserInput::Image {
+            url: url.to_string(),
+            detail: None,
+        });
+        let inputs = params.input.clone();
+
+        client.start_turn("srv", params).await.expect("queue");
+
+        assert!(calls.lock().unwrap().is_empty());
+        let thread = client.snapshot_thread(&key).unwrap();
+        assert_eq!(thread.queued_follow_up_drafts.len(), 1);
+        let draft = &thread.queued_follow_up_drafts[0];
+        assert_eq!(draft.preview.text, "caption");
+        assert_eq!(draft.inputs, inputs);
+        assert_eq!(
+            draft.source_message_json.as_ref().unwrap()["remoteImageUrls"],
+            json!([url])
+        );
+    }
+
     async fn assert_send_after_interrupt_starts_new_turn(with_completion_event: bool) {
         let (client, key, calls) = client_with_running_turn();
         // Successful turn/interrupt response.
