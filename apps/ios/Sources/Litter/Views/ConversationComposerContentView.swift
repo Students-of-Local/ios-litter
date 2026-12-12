@@ -265,10 +265,17 @@ struct ConversationComposerContentView: View {
 }
 
 private struct ConversationComposerFileChipStrip: View {
+    @State private var selected: URL?
     let files: [ComposerFileAttachment]
     let onRemove: (ComposerFileAttachment) -> Void
 
     var body: some View {
+        if let selected, files.contains(where: { $0.mediaURL == selected }) {
+            ComposerMediaPreview(url: selected) {
+                if self.selected == selected { self.selected = nil }
+            }
+            .id(selected)
+        }
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 ForEach(files) { file in
@@ -283,7 +290,20 @@ private struct ConversationComposerFileChipStrip: View {
                                 .lineLimit(1)
                         }
                         .frame(maxWidth: 180, alignment: .leading)
+                        if let url = file.mediaURL {
+                            Button {
+                                selected = selected == url ? nil : url
+                            } label: {
+                                Image(systemName: selected == url ? "chevron.up" : "play.circle")
+                                    .foregroundStyle(LitterTheme.accent)
+                                    .frame(width: LitterSpace.hitTarget, height: LitterSpace.hitTarget)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(selected == url ? "Close preview" : "Preview media \(file.label)")
+                        }
                         Button {
+                            if selected == file.mediaURL { selected = nil }
                             onRemove(file)
                         } label: {
                             Image(systemName: "xmark")

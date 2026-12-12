@@ -18,6 +18,21 @@ final class ConversationAttachmentSupportTests: XCTestCase {
         XCTAssertEqual(url, "data:image/png;base64,abc")
     }
 
+    func testOnlyPickedStandaloneMediaCanPlayInTheComposer() throws {
+        let url = URL(fileURLWithPath: "/tmp/Recording.MP3")
+        guard case .file(let picked)? = ConversationAttachmentSupport.loadPickedFile(at: url) else {
+            return XCTFail("Expected a picked recording")
+        }
+        let typed = ComposerFileAttachment(label: picked.label, path: picked.path)
+        XCTAssertEqual(picked, typed)
+        XCTAssertEqual(picked.mediaURL, url)
+        XCTAssertNil(typed.mediaURL)
+        for text in ["file:///tmp/list.m3u8", "file:///tmp/paper.pdf", "file://other/test.mp3", "https://example.org/clip.mp4"] {
+            let source = try XCTUnwrap(URL(string: text))
+            XCTAssertNil(ComposerFileAttachment(label: "audio", path: url.path, pickedURL: source).mediaURL)
+        }
+    }
+
     func testPreparedAttachmentCreatesImageUserInput() throws {
         let attachment = try XCTUnwrap(
             PreparedImageAttachment(

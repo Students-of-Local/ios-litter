@@ -58,7 +58,8 @@ enum ConversationAttachmentSupport {
         return .file(
             ComposerFileAttachment(
                 label: fileLabel(for: url),
-                path: url.path
+                path: url.path,
+                pickedURL: url.isFileURL ? url : nil
             )
         )
     }
