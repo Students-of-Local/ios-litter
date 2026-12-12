@@ -66,16 +66,23 @@ internal fun ComposerMediaPreview(file: ComposerFileAttachment, active: MutableS
     val uri = file.playbackUri() ?: return
     val context = LocalContext.current
     key(uri) {
-        val kind by produceState<DraftMedia?>(null) {
+        var attempt by remember { mutableStateOf(0) }
+        val kind by produceState<Result<DraftMedia?>?>(null, attempt) {
+            value = null
             value = withContext(Dispatchers.IO) {
                 try {
-                    draftMedia(context.contentResolver.getType(uri))
-                } catch (_: RuntimeException) {
-                    null
+                    Result.success(draftMedia(context.contentResolver.getType(uri)))
+                } catch (error: RuntimeException) {
+                    Result.failure(error)
                 }
             }
         }
-        val media = kind ?: return@key
+        if (kind?.isFailure == true) {
+            TextButton(onClick = { attempt++ }) {
+                Text("Cannot access this file. Retry", color = LitterTheme.accent)
+            }
+        }
+        val media = kind?.getOrNull() ?: return@key
         val open = active.value == uri
         TextButton(onClick = { active.value = if (open) null else uri }) {
             Text(
@@ -126,10 +133,10 @@ private fun DraftPlayer(uri: Uri, media: DraftMedia, active: MutableState<Uri?>)
                     if (current === player) failed()
                 }
 
-                override fun onPlaybackStateChanged(playbackState: Int) {
+                override fun onEvents(player: Player, events: Player.Events) {
                     if (current !== player) return
                     notice = when {
-                        playbackState == Player.STATE_BUFFERING -> "Loading media…"
+                        player.playbackState == Player.STATE_BUFFERING -> "Loading media…"
                         player.duration == C.TIME_UNSET -> "Duration unavailable"
                         else -> null
                     }

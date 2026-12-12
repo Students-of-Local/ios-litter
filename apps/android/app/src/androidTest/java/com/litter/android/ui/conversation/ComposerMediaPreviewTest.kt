@@ -17,12 +17,15 @@ class ComposerMediaPreviewTest {
         val file = ComposerFileAttachment("Recording", uri.toString())
         assertNull(file.playbackUri())
         assertNull(file.copy(pickedUri = other).playbackUri())
+        for (suffix in listOf("?version=2", "#chapter")) {
+            assertNull(file.copy(pickedUri = Uri.parse("$uri$suffix")).playbackUri())
+        }
         val first = emptyList<ComposerFileAttachment>().attachPickedFile(file, uri)
         assertEquals(uri, first.single().playbackUri())
         assertEquals(first, first.attachPickedFile(file, uri))
         assertEquals(first, listOf(file).attachPickedFile(file, uri))
         assertEquals(first, first.attachPickedFile(file, other))
-        for (path in listOf("content:///song.mp3", "file:///song.mp3", "https://example.org/song.mp3")) {
+        for (path in listOf("/song.mp3", "content:///song.mp3", "file:///song.mp3", "https://example.org/song.mp3")) {
             assertNull(ComposerFileAttachment("Recording", path, Uri.parse(path)).playbackUri())
         }
     }
