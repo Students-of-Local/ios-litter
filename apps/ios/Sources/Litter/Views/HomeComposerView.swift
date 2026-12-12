@@ -73,7 +73,7 @@ final class HomeComposerAttachmentState {
             if attachedImages.count >= ComposerAttachmentLimits.maxImages { break }
             if let data = try? await item.loadTransferable(type: Data.self),
                let image = UIImage(data: data) {
-                attachedImages.append(image)
+                appendImage(image)
             }
         }
         selectedPhotos = []
@@ -92,7 +92,7 @@ private struct HomeComposerPresentationHost: View {
             .allowsHitTesting(false)
             .sheet(isPresented: $attach.showAttachMenu) {
                 ConversationComposerAttachSheet(
-                    attachedImages: $attach.attachedImages,
+                    attachedImages: $attach.attachedImages, loadingPhotos: !attach.selectedPhotos.isEmpty,
                     onPickPhotoLibrary: {
                         attach.showAttachMenu = false
                         attach.showPhotoPicker = true

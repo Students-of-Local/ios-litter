@@ -160,7 +160,7 @@ struct ConversationComposerModalCoordinator<Content: View>: View {
         content
             .sheet(isPresented: $showAttachMenu) {
                 ConversationComposerAttachSheet(
-                    attachedImages: $attachedImages,
+                    attachedImages: $attachedImages, loadingPhotos: !selectedPhotos.isEmpty,
                     onPickPhotoLibrary: {
                         showAttachMenu = false
                         showPhotoPicker = true

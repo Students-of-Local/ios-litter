@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ConversationComposerAttachSheet: View {
     @Binding var attachedImages: [UIImage]
+    let loadingPhotos: Bool
     @Environment(\.dismiss) private var dismiss
     @State private var sketching = false
     @State private var addedSketch = false
@@ -10,7 +11,7 @@ struct ConversationComposerAttachSheet: View {
     let onChooseFile: (() -> Void)?
     let onTakePhoto: (() -> Void)?
 
-    private var hasRoom: Bool { attachedImages.count < ComposerAttachmentLimits.maxImages }
+    private var hasRoom: Bool { !loadingPhotos && attachedImages.count < ComposerAttachmentLimits.maxImages }
 
     var body: some View {
         let rows = 1 + (onChooseFile == nil ? 0 : 1) + (onTakePhoto == nil ? 0 : 1) + (hasRoom ? 1 : 0)

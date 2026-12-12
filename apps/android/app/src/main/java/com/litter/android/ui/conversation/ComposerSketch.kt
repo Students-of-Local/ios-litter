@@ -108,13 +108,13 @@ internal fun ComposerSketch(onCancel: () -> Unit, onAttach: (ComposerImageAttach
                         awaitEachGesture {
                             val down = awaitFirstDown()
                             down.consume()
-                            val scale = SIDE.toFloat() / size.width
-                            val stroke = SketchStroke(ink.toArgb(), down.position * scale)
+                            fun Offset.onPaper() = this * (SIDE.toFloat() / size.width.coerceAtLeast(1))
+                            val stroke = SketchStroke(ink.toArgb(), down.position.onPaper())
                             strokes.add(stroke)
                             do {
                                 val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
                                 change.consume()
-                                stroke.extend(change.position * scale)
+                                stroke.extend(change.position.onPaper())
                             } while (change.pressed)
                         }
                     }) {

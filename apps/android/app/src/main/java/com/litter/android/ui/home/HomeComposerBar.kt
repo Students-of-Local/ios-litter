@@ -498,11 +498,9 @@ fun HomeComposerBar(
             )
         }
 
-        if (showSketch) {
-            ComposerSketch(onCancel = { showSketch = false }) { sketch ->
-                if (showSketch && attachedImage == null) attachedImage = sketch
-                showSketch = false
-            }
+        if (showSketch) ComposerSketch(onCancel = { showSketch = false }) { sketch ->
+            if (showSketch && attachedImage == null) attachedImage = sketch
+            showSketch = false
         }
 
         if (showAttachMenu) {

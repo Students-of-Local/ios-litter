@@ -27,7 +27,7 @@ Current automated checks:
 
 | Area | Hybrid runtime |
 |---|---|
-| Sketch | In both Home and conversation on iOS and Android, type a draft and choose Attach, Sketch. Check empty Attach is disabled. Draw two colors, undo one, clear, and cancel. Confirm the draft is unchanged. Repeat, attach, and verify one preview without sending. Remove it, then repeat and send. Fill the image slots and confirm Sketch is unavailable. |
+| Sketch | In both Home and conversation on iOS and Android, type a draft and choose Attach, Sketch. Check empty Attach is disabled. Draw two colors, undo one, clear, and cancel. Confirm the draft is unchanged. Repeat, attach, and verify one preview without sending. Remove it, then repeat and send. Confirm Sketch is unavailable when full or while iOS imports photos. With one slot free, start a slow photo import and verify the draft stays within its image limit. |
 | App launch | App launches and can start a local bridge-backed session |
 | Connect local/on-device | Success (`ServerConfig.local`) |
 | Connect remote server | Success |

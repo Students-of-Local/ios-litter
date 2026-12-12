@@ -22,7 +22,9 @@ class ComposerSketchTest {
         assertEquals("image/jpeg", file.mimeType)
         assertEquals(1024, image.width)
         assertEquals(1024, image.height)
-        assertTrue(Color.red(image.getPixel(768, 768)) < 50)
-        assertTrue(Color.red(image.getPixel(50, 50)) > 240)
+        for (shift in listOf(0, 8, 16)) {
+            assertTrue((image.getPixel(768, 768) shr shift and 255) < 50)
+            assertTrue((image.getPixel(50, 50) shr shift and 255) > 240)
+        }
     }
 }
