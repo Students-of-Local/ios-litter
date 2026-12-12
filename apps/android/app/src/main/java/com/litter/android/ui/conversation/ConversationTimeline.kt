@@ -1,6 +1,7 @@
 package com.litter.android.ui.conversation
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
 import com.sigkitten.litter.android.R
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -47,11 +48,13 @@ import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.HourglassEmpty
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -2034,9 +2037,56 @@ private fun CodeBlockSegment(
     code: String,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        language?.takeIf { it.isNotBlank() }?.let {
+        val kind = previewKind(language, code)
+        if (kind != null) {
+            val parser = LocalAppModel.current.parser
+            val context = LocalContext.current
+            var document by remember(language, code) { mutableStateOf<String?>(null) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(kind, style = LitterType.meta, color = LitterTheme.textSecondary)
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = {
+                    document = if (document == null) parser.previewDocument(code, kind == "SVG") else null
+                }) {
+                    Text(if (document == null) "Preview" else "Code", color = LitterTheme.accent)
+                }
+                IconButton(onClick = {
+                    val share = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, code)
+                    }
+                    context.startActivity(Intent.createChooser(share, "Share source"))
+                }) {
+                    Icon(Icons.Default.Share, "Share source", tint = LitterTheme.textSecondary)
+                }
+            }
+            val html = document
+            if (html != null) {
+                AndroidView(
+                    factory = { context ->
+                        try {
+                            offlinePreview(context, html)
+                        } catch (_: RuntimeException) {
+                            android.widget.TextView(context).apply {
+                                text = "Preview unavailable"
+                                gravity = android.view.Gravity.CENTER
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().height(300.dp).clip(LitterRadius.raisedShape),
+                    onReset = null,
+                    onRelease = {
+                        if (it is WebView) {
+                            it.stopLoading()
+                            it.destroy()
+                        }
+                    },
+                )
+                return@Column
+            }
+        } else if (!language.isNullOrBlank()) {
             Text(
-                text = it.uppercase(),
+                text = language.uppercase(),
                 color = LitterTheme.textSecondary,
                 fontSize = LitterTextStyle.footnote.scaled,
                 fontWeight = FontWeight.Bold,
@@ -2068,6 +2118,33 @@ private fun CodeBlockSegment(
             }
         }
     }
+}
+
+private fun previewKind(language: String?, code: String): String? {
+    val kind = language?.trim()?.lowercase()
+    if (kind != "html" && kind != "svg") return null
+    if (code.length > 131_072 || code.isBlank()) return null
+    return kind.uppercase()
+}
+
+private fun offlinePreview(context: Context, document: String): WebView = object : WebView(context) {
+    override fun dispatchTouchEvent(event: android.view.MotionEvent) = false
+}.apply {
+    settings.apply {
+        javaScriptEnabled = false
+        blockNetworkLoads = true
+        allowFileAccess = false
+        allowContentAccess = false
+        domStorageEnabled = false
+        cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
+    }
+    isFocusable = false
+    isLongClickable = false
+    contentDescription = "Offline preview"
+    webViewClient = object : WebViewClient() {
+        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
+    }
+    loadDataWithBaseURL(null, document, "text/html", "UTF-8", null)
 }
 
 @Composable
