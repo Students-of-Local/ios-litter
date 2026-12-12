@@ -14,7 +14,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
 internal fun hasInstalledLanguage(tag: String, installed: List<String>): Boolean =
-    tag.isNotBlank() && !tag.equals("und", true) && installed.any { it.replace('_', '-').equals(tag, true) }
+    tag.substringBefore('-').let { it.isNotBlank() && !it.equals("und", true) } &&
+        installed.any { it.replace('_', '-').equals(tag, true) }
 
 internal enum class DictationPhase {
     CHECKING, PERMISSION, LISTENING, FINISHING, FAILED, CLOSED;

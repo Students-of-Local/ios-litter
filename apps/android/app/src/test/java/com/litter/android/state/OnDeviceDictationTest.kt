@@ -14,7 +14,9 @@ class OnDeviceDictationTest {
         assertFalse(hasInstalledLanguage("en-GB", listOf("en", "en-US")))
         assertFalse(hasInstalledLanguage("zh-Hant-TW", listOf("zh-Hans-TW")))
         assertFalse(hasInstalledLanguage("en-GB", emptyList()))
-        assertFalse(hasInstalledLanguage("und", listOf("und")))
+        for (tag in listOf("", " ", "-US", "und", "UND-US")) {
+            assertFalse(hasInstalledLanguage(tag, listOf(tag)))
+        }
     }
 
     @Test
