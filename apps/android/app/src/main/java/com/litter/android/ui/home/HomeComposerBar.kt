@@ -3,6 +3,7 @@ package com.litter.android.ui.home
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Build
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -77,6 +78,7 @@ import com.litter.android.state.ComposerFileAttachment
 import com.litter.android.state.ComposerImageAttachment
 import com.litter.android.state.LocalAccountLoginRequiredException
 import com.litter.android.state.VoiceTranscriptionManager
+import com.litter.android.ui.conversation.DictationDialog
 import com.litter.android.ui.LitterTextStyle
 import com.litter.android.ui.LocalAppModel
 import com.litter.android.ui.LitterTheme
@@ -135,14 +137,28 @@ fun HomeComposerBar(
         runCatching { focusRequester.requestFocus() }
     }
 
+    var showDictation by remember(project) { mutableStateOf(false) }
     val transcriptionManager = remember { VoiceTranscriptionManager() }
     val isRecording by transcriptionManager.isRecording.collectAsState()
     val isTranscribing by transcriptionManager.isTranscribing.collectAsState()
 
+    var waitingForMic by remember { mutableStateOf(false) }
     val micPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
+        waitingForMic = false
         if (granted) transcriptionManager.startRecording(context)
+    }
+    val record = {
+        waitingForMic = true
+        micPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
+    }
+    if (showDictation && Build.VERSION.SDK_INT >= 33) {
+        DictationDialog(
+            onDismiss = { showDictation = false },
+            onRemote = record,
+            onTranscript = { textFieldValue = insertHomeComposerTranscript(textFieldValue, it) },
+        )
     }
     val photoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
@@ -181,8 +197,7 @@ fun HomeComposerBar(
         text.isNotBlank() ||
         attachedImage != null ||
         attachedFiles.isNotEmpty() ||
-        isRecording ||
-        isTranscribing
+        showDictation || waitingForMic || isRecording || isTranscribing
     // Only propagate `false` once the composer has actually become active
     // at least once. Otherwise the very first composition (before focus
     // lands) would emit `false` and the parent would collapse us back to
@@ -459,10 +474,8 @@ fun HomeComposerBar(
 
                     else -> ComposerCircleButton(
                         icon = Icons.Default.Mic,
-                        contentDescription = "Record",
-                        onClick = {
-                            micPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
-                        },
+                        contentDescription = "Voice input",
+                        onClick = { if (Build.VERSION.SDK_INT >= 33) showDictation = true else record() },
                     )
                 }
                 Spacer(Modifier.width(10.dp))
