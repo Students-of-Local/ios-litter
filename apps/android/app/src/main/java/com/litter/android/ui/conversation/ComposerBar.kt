@@ -16,6 +16,8 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -254,6 +256,7 @@ fun ComposerBar(
         }
     }
     var showAttachMenu by remember { mutableStateOf(false) }
+    var showSketch by remember(threadKey) { mutableStateOf(false) }
     var showExpanded by remember { mutableStateOf(false) }
     val inlineFocusRequester = remember { FocusRequester() }
     val transcriptionManager = remember { VoiceTranscriptionManager() }
@@ -1172,6 +1175,11 @@ fun ComposerBar(
         }
     }
 
+    if (showSketch) ComposerSketch(onCancel = { showSketch = false }) { sketch ->
+        if (showSketch && attachedImage == null) attachedImage = sketch
+        showSketch = false
+    }
+
     if (showAttachMenu) {
         val clipboardManager = remember { context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager }
         val clipboardHasImage = remember(showAttachMenu) {
@@ -1193,6 +1201,7 @@ fun ComposerBar(
         ) {
             Column(
                 modifier = Modifier
+                    .verticalScroll(rememberScrollState())
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1225,6 +1234,13 @@ fun ComposerBar(
                         photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     },
                 )
+
+                if (attachedImage == null) {
+                    AttachmentActionRow("Sketch") {
+                        showAttachMenu = false
+                        showSketch = true
+                    }
+                }
 
                 AttachmentActionRow(
                     title = "Choose File",
@@ -1737,7 +1753,7 @@ private fun readAttachmentFromUri(context: android.content.Context, uri: Uri): C
     return prepareImageAttachment(bytes, mimeType)
 }
 
-private fun prepareBitmapAttachment(bitmap: Bitmap): ComposerImageAttachment? {
+internal fun prepareBitmapAttachment(bitmap: Bitmap): ComposerImageAttachment? {
     val output = ByteArrayOutputStream()
     val format = if (bitmap.hasAlpha()) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
     val mimeType = if (bitmap.hasAlpha()) "image/png" else "image/jpeg"

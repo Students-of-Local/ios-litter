@@ -156,16 +156,11 @@ struct ConversationComposerModalCoordinator<Content: View>: View {
             && selectedSandboxValue == ComposerSandboxOption.default.wireValue
     }
 
-    private var attachSheetDetentHeight: CGFloat {
-        let showsCamera = !LitterPlatform.isCatalyst
-        let count = 2 + (showsCamera ? 1 : 0)
-        return count >= 3 ? 260 : 210
-    }
-
     var body: some View {
         content
             .sheet(isPresented: $showAttachMenu) {
                 ConversationComposerAttachSheet(
+                    attachedImages: $attachedImages, loadingPhotos: !selectedPhotos.isEmpty,
                     onPickPhotoLibrary: {
                         showAttachMenu = false
                         showPhotoPicker = true
@@ -179,7 +174,6 @@ struct ConversationComposerModalCoordinator<Content: View>: View {
                         showCamera = true
                     }
                 )
-                .presentationDetents([.height(attachSheetDetentHeight)])
                 .presentationDragIndicator(.visible)
             }
             .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhotos, maxSelectionCount: ComposerAttachmentLimits.maxImages, matching: .images)
