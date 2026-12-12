@@ -46,14 +46,20 @@ rust() {
 run build-ghostty
 test "$(wc -l < "$root/calls" | tr -d ' ')" = 3
 cp "$root/calls" "$root/full"
-grep -F -- '-Dtarget=aarch64-ios.18.0-simulator -Dcpu=apple_a17' "$root/full" > "$root/sim"
+echo "build -Dlitter-ios-static=true -Dapp-runtime=none -Drenderer=metal -Dfont-backend=coretext \
+-Demit-exe=false -Demit-lib-vt=false -Demit-xcframework=false -Demit-macos-app=false -Demit-docs=false \
+-Demit-terminfo=false -Demit-termcap=false -Demit-themes=false -Demit-webdata=false -Di18n=false -Dsentry=false \
+-Dtarget=aarch64-ios.18.0-simulator -Dcpu=apple_a17 -Doptimize=ReleaseFast --prefix $out/ghostty-build/ios-sim" > "$root/sim"
+grep -Fxq -f "$root/sim" "$root/full"
 grep -Fq -- '-Dtarget=aarch64-ios.18.0 -Doptimize=ReleaseFast' "$root/full"
 grep -Fq -- '-Dtarget=aarch64-ios.18.0-macabi -Dcpu=apple_m1' "$root/full"
-test "$(wc -l < "$root/sim" | tr -d ' ')" = 1
 rm "$out/ios-sim/libghostty.a"
 echo keep > "$out/ios-device/libghostty.a"
 echo keep > "$out/ios-macabi/libghostty.a"
-rust --fast-sim
+rust --fast-sim > "$root/log"
+grep -Fq "$out/ios-sim/libghostty.a" "$root/log"
+grep -Fq "$out/Headers/ghostty.h" "$root/log"
+if grep -Eq 'ios-(device|macabi)/libghostty.a' "$root/log"; then exit 1; fi
 cmp "$root/sim" "$root/calls"
 cmp "$root/sim" "$out/ios-sim/libghostty.a"
 grep -qx keep "$out/ios-device/libghostty.a"
@@ -61,6 +67,8 @@ grep -qx keep "$out/ios-macabi/libghostty.a"
 rust --fast-sim
 test ! -s "$root/calls"
 rm "$out/Headers/ghostty.h"
+rust --fast-sim --fast-device
+test ! -s "$root/calls"
 rust --fast-sim
 cmp "$root/sim" "$root/calls"
 cmp "$ghost/include/ghostty.h" "$out/Headers/ghostty.h"
