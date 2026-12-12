@@ -153,7 +153,8 @@ LIBGHOSTTY_MACABI_LIB="$GENERATED_MACABI_DIR/libghostty.a"
 NEEDS_GHOSTTY=0
 if [ "$DEVICE_ONLY" -eq 1 ] && [ ! -f "$LIBGHOSTTY_DEVICE_LIB" ]; then
   NEEDS_GHOSTTY=1
-elif [ "$SIM_ONLY" -eq 1 ] && [ ! -f "$LIBGHOSTTY_SIM_LIB" ]; then
+elif [ "$SIM_ONLY" -eq 1 ] &&
+  { [ ! -f "$LIBGHOSTTY_SIM_LIB" ] || [ ! -f "$GENERATED_HEADERS_DIR/ghostty.h" ]; }; then
   NEEDS_GHOSTTY=1
 elif [ "$MACABI_ONLY" -eq 1 ] && [ ! -f "$LIBGHOSTTY_MACABI_LIB" ]; then
   NEEDS_GHOSTTY=1
@@ -163,7 +164,11 @@ elif [ "$DEVICE_ONLY" -eq 0 ] && [ "$SIM_ONLY" -eq 0 ] && [ "$MACABI_ONLY" -eq 0
 fi
 if [ "$NEEDS_GHOSTTY" -eq 1 ]; then
   echo "==> libghostty artifacts missing; building (use 'make ghostty-ios' to invoke with stamp caching)"
-  "$REPO_DIR/apps/ios/scripts/build-ghostty.sh"
+  if [ "$SIM_ONLY" -eq 1 ] && [ "$DEVICE_ONLY" -eq 0 ] && [ "$MACABI_ONLY" -eq 0 ]; then
+    "$SCRIPT_DIR/build-ghostty.sh" --sim-only
+  else
+    "$SCRIPT_DIR/build-ghostty.sh"
+  fi
 fi
 
 ensure_host_llvm_on_path() {
