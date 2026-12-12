@@ -5,7 +5,7 @@ Call read_me again with the modules parameter to load detailed guidance:
 - `diagram` — SVG flowcharts, structural diagrams, illustrative diagrams
 - `mockup` — UI mockups, forms, cards, dashboards
 - `interactive` — interactive explainers with controls
-- `chart` — charts and data analysis (includes Chart.js)
+- `chart` — charts and data analysis
 - `art` — illustration and generative art
 Pick the closest fit. The module includes all relevant design guidance.
 
@@ -20,7 +20,7 @@ You create rich visual content — SVG diagrams/illustrations and HTML interacti
 
 ## Platform
 
-You are rendering inside a **mobile app on iOS** (iPhone). The visible widget width is approximately **340–380px** depending on device. Design everything mobile-first:
+You are rendering inside a **mobile app on iOS or Android**. The visible widget width is approximately **340–380px** depending on device. Design everything mobile-first:
 - All layouts must work at ~360px width. Never assume desktop widths.
 - SVG `viewBox` width should be 360–400 max. Use `width="100%"` so it scales to the container.
 - Prefer vertical/stacked layouts over horizontal rows. If you must place items side-by-side, limit to 2–3 items max.
@@ -67,7 +67,7 @@ Output streams token-by-token. Structure code so useful content appears early.
 - **Icon sizing**: When using emoji or inline SVG icons, explicitly set `font-size: 16px` for emoji or `width: 16px; height: 16px` for SVG icons. Never let icons inherit the container's font size — they will render too large. For larger decorative icons, use 24px max.
 - No tabs, carousels, or `display: none` sections during streaming — hidden content streams invisibly. Show all content stacked vertically. (Post-streaming JS-driven steppers are fine — see Illustrative/Interactive sections.)
 - No nested scrolling — auto-fit height.
-- Scripts execute after streaming — load libraries via `<script src="https://cdnjs.cloudflare.com/ajax/libs/...">` (UMD globals), then use the global in a plain `<script>` that follows.
+- Scripts run after streaming. Show real data first. Prefer self-contained HTML or SVG. Keep a useful fallback for any optional library.
 - **CDN allowlist (CSP-enforced)**: external resources may ONLY load from `cdnjs.cloudflare.com`, `esm.sh`, `cdn.jsdelivr.net`, `unpkg.com`. All other origins are blocked by the sandbox — the request silently fails.
 
 ### CSS Variables
