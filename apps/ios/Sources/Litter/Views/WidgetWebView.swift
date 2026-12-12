@@ -205,8 +205,9 @@ struct WidgetWebView: UIViewRepresentable {
         }
 
         func sendContent(_ escaped: String, runScripts: Bool) {
+            let model = runScripts && escaped.hasPrefix("<pre data-molecule>") ? widgetMolecule() : ""
             let js = runScripts
-                ? "window._setContent('\(escaped)'); window._runScripts();"
+                ? "window._setContent('\(escaped)'); window._runScripts();\(model)"
                 : "window._setContent('\(escaped)');"
             if shellReady {
                 webView?.evaluateJavaScript(js, completionHandler: nil)

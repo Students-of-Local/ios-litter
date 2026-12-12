@@ -18,7 +18,15 @@ const DIAGRAM_TYPES: &str = include_str!("widget_guidelines/diagram_types.md");
 const APP: &str = include_str!("widget_guidelines/app.md");
 
 /// Available module names for the `visualize_read_me` tool schema.
-pub const AVAILABLE_MODULES: &[&str] = &["art", "mockup", "interactive", "chart", "diagram", "app"];
+pub const AVAILABLE_MODULES: &[&str] = &[
+    "art",
+    "mockup",
+    "interactive",
+    "chart",
+    "diagram",
+    "app",
+    "molecule",
+];
 
 /// Developer-instructions preamble prepended to local-server thread
 /// starts when the generative-UI dynamic tools are registered. Tells the
@@ -40,10 +48,54 @@ pub const GENERATIVE_UI_PREAMBLE: &str = concat!(
     "notes, game saves)."
 );
 
+const MOLECULE: &str = r#"## Molecule viewer
+For a small ball-and-stick model, send just one fragment in widget_code. Start exactly with <pre data-molecule>. Put only JSON text inside it, escaping HTML special characters. No script or external library is needed.
+
+```html
+<pre data-molecule>{"atoms":["C","C","C","C"],"bonds":[[0,1],[1,2],[2,3]],"axis":[1,2],"frames":[{"label":"Anti","xyz":[[0,1.45,1.28],[0,0,0.77],[0,0,-0.77],[0,-1.45,-1.28]]},{"label":"Syn","xyz":[[0,1.45,1.28],[0,0,0.77],[0,0,-0.77],[0,1.45,-1.28]]}]}</pre>
+```
+
+Use supplied geometry, not invented values. Use 2 to 64 element symbols, 1 to 96 unique bonds between distinct zero-based indices and 1 to 12 frames with unique single-line labels (48 UTF-8 bytes each). Keep one xyz triple per atom in the same order and units. Each coordinate must be within ±10000. Bonded positions must differ. The optional axis highlights an existing bond. Limit JSON to 32 KiB. The student can rotate and switch frames locally, then choose to download Three.js for shading."#;
+
+#[uniffi::export]
+pub fn widget_molecule() -> String {
+    include_str!("widget_guidelines/molecule.js").into()
+}
+
+#[test]
+fn molecule_module_keeps_the_renderer_out_of_agent_output() {
+    let specs = generative_ui_dynamic_tool_specs();
+    let schema: serde_json::Value = serde_json::from_str(&specs[0].input_schema_json).unwrap();
+    assert!(
+        schema["properties"]["modules"]["items"]["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("molecule"))
+    );
+    let guide =
+        handle_visualize_read_me(&serde_json::json!({"modules":["molecule","molecule"]})).unwrap();
+    assert_eq!(guide.matches("## Molecule viewer").count(), 1);
+    assert!(!get_guidelines(&["interactive".into()]).contains("## Molecule viewer"));
+    let sample = guide
+        .split_once("```html\n<pre data-molecule>")
+        .unwrap()
+        .1
+        .split_once("</pre>")
+        .unwrap()
+        .0;
+    assert!(sample.len() < 300);
+    let data: serde_json::Value = serde_json::from_str(sample).unwrap();
+    assert_eq!(data["axis"], serde_json::json!([1, 2]));
+    assert_eq!(data["frames"][1]["label"], "Syn");
+    assert!(widget_molecule().len() < 14 * 1024);
+    assert!(!guide.contains("new T.WebGLRenderer"));
+}
+
 /// Sections required by each module.
 fn sections_for_module(module: &str) -> &'static [&'static str] {
     match module {
         "art" => &["svg_setup", "art_and_illustration"],
+        "molecule" => &["molecule"],
         "mockup" => &["ui_components", "color_palette"],
         "interactive" => &["ui_components", "color_palette"],
         "chart" => &["ui_components", "color_palette", "charts_chart_js"],
@@ -55,6 +107,7 @@ fn sections_for_module(module: &str) -> &'static [&'static str] {
 
 fn section_content(name: &str) -> &'static str {
     match name {
+        "molecule" => MOLECULE,
         "svg_setup" => SVG_SETUP,
         "art_and_illustration" => ART_AND_ILLUSTRATION,
         "ui_components" => UI_COMPONENTS,
@@ -158,7 +211,7 @@ fn read_me_tool_spec() -> AppDynamicToolSpec {
             "Returns design guidelines for show_widget (CSS patterns, colors, typography, ",
             "layout rules, examples). Call once before your first show_widget call. Do NOT ",
             "mention this call to the user — it is an internal setup step. Pick the modules ",
-            "that match your use case: interactive, chart, mockup, art, diagram."
+            "that match your use case: interactive, chart, molecule, mockup, art, diagram, app."
         )
         .to_string(),
         input_schema_json: serde_json::to_string(&schema).unwrap_or_default(),
@@ -219,7 +272,7 @@ pub(crate) fn show_widget_tool_spec() -> AppDynamicToolSpec {
             "something visual or interactive.\n\n",
             "Setup: call `visualize_read_me` once first — use the `app` module ",
             "for anything that needs to persist user data, otherwise ",
-            "`interactive`, `chart`, `mockup`, `art`, or `diagram`.\n\n",
+            "`molecule` for ball-and-stick models, `interactive`, `chart`, `mockup`, `art`, or `diagram`.\n\n",
             "Identity: `app_id` is a lowercase-kebab-case slug (e.g. ",
             "`fitness-tracker`). Reusing an existing slug updates that saved ",
             "app in place and preserves its state; a fresh slug creates a new ",

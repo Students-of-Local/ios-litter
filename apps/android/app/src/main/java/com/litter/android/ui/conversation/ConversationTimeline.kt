@@ -102,6 +102,7 @@ import uniffi.codex_mobile_client.AppOperationStatus
 import uniffi.codex_mobile_client.HydratedConversationItem
 import uniffi.codex_mobile_client.HydratedConversationItemContent
 import uniffi.codex_mobile_client.HydratedPlanStepStatus
+import uniffi.codex_mobile_client.widgetMolecule
 import uniffi.codex_mobile_client.widgetMorphdom
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
@@ -1453,7 +1454,8 @@ internal fun pushWidgetContent(
 ) {
     val escaped = escapeJsString(html)
     val js = if (runScripts) {
-        "window._setContent('$escaped'); window._runScripts();"
+        val model = if (html.startsWith("<pre data-molecule>")) widgetMolecule() else ""
+        "window._setContent('$escaped'); window._runScripts();$model"
     } else {
         "window._setContent('$escaped');"
     }
