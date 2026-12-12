@@ -49,13 +49,13 @@ pub const GENERATIVE_UI_PREAMBLE: &str = concat!(
 );
 
 const MOLECULE: &str = r#"## Molecule viewer
-For a small ball-and-stick model, send just one fragment in widget_code. Start exactly with <pre data-molecule>. Put only JSON text inside it, escaping HTML special characters. No script or external library is needed.
+For a small ball-and-stick model, send just one fragment in widget_code. Start exactly with <pre data-molecule>. Put only JSON text inside it, escaping & as &amp; and < as &lt;. No script or external library is needed.
 
 ```html
 <pre data-molecule>{"atoms":["C","C","C","C"],"bonds":[[0,1],[1,2],[2,3]],"axis":[1,2],"frames":[{"label":"Anti","xyz":[[0,1.45,1.28],[0,0,0.77],[0,0,-0.77],[0,-1.45,-1.28]]},{"label":"Syn","xyz":[[0,1.45,1.28],[0,0,0.77],[0,0,-0.77],[0,1.45,-1.28]]}]}</pre>
 ```
 
-Use supplied geometry, not invented values. Use 2 to 64 element symbols, 1 to 96 unique bonds between distinct zero-based indices and 1 to 12 frames with unique single-line labels (48 UTF-8 bytes each). Keep one xyz triple per atom in the same order and units. Each coordinate must be within ±10000. Bonded positions must differ. The optional axis highlights an existing bond. Limit JSON to 32 KiB. The student can rotate and switch frames locally, then choose to download Three.js for shading."#;
+Use supplied geometry, not invented values. Use 2 to 64 element symbols, 1 to 96 unique bonds between distinct zero-based indices and 1 to 12 frames with unique single-line labels (48 UTF-8 bytes each). Keep one xyz triple per atom in the same order and units. Each coordinate must be within ±10000. Bonded positions must differ. The optional axis names an existing bond, front index first. Limit JSON to 32 KiB. The student can rotate and switch frames locally, then choose to download Three.js for shading."#;
 
 #[uniffi::export]
 pub fn widget_molecule() -> String {
@@ -87,7 +87,36 @@ fn molecule_module_keeps_the_renderer_out_of_agent_output() {
     let data: serde_json::Value = serde_json::from_str(sample).unwrap();
     assert_eq!(data["axis"], serde_json::json!([1, 2]));
     assert_eq!(data["frames"][1]["label"], "Syn");
-    assert!(widget_molecule().len() < 14 * 1024);
+    let renderer = widget_molecule();
+    assert!(renderer.len() < 14 * 1024);
+    assert!(renderer.contains("new T.WebGLRenderer") && renderer.contains("script.integrity = "));
+    let ios = include_str!("../../../../apps/ios/Sources/Litter/Views/WidgetWebView.swift");
+    let android = include_str!(
+        "../../../../apps/android/app/src/main/java/com/litter/android/ui/conversation/ConversationTimeline.kt"
+    );
+    for (shell, gate) in [
+        (ios, "runScripts && escaped.hasPrefix"),
+        (android, "if (runScripts) {"),
+    ] {
+        let (_, gated) = shell.split_once(gate).unwrap();
+        assert!(
+            gated
+                .split_once("widgetMolecule()")
+                .unwrap()
+                .0
+                .contains("<pre data-molecule>")
+        );
+        let (_, content) = shell
+            .split_once("window._setContent = function(html)")
+            .unwrap();
+        assert!(
+            content
+                .split_once("innerHTML")
+                .unwrap()
+                .0
+                .contains("pre.textContent = html")
+        );
+    }
     assert!(!guide.contains("new T.WebGLRenderer"));
 }
 

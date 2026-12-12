@@ -1,16 +1,23 @@
 ;(() => {
     const root = document.getElementById("root");
     const source = root?.firstElementChild;
-    if (!source?.matches("pre[data-molecule]") || source.childNodes.length !== 1 ||
-        source.firstChild.nodeType !== Node.TEXT_NODE || root.childElementCount !== 1) return;
-    const raw = source.textContent;
+    if (!source?.matches("pre[data-molecule]")) return;
+    const input = source.textContent.trimEnd();
+    const marker = "<pre data-molecule>";
+    if (!input.startsWith(marker) || !input.endsWith("</pre>")) return;
+    const text = input.slice(marker.length, -6);
+    if (text.length > 6 * 32768 || text.includes("<")) return;
+    const raw = text.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
     if (raw.length > 32768 || new TextEncoder().encode(raw).length > 32768) return;
     let model;
     try { model = JSON.parse(raw); } catch { return; }
     if (!model) return;
     const {atoms, bonds, frames, axis} = model;
     const list = (a, min, max = min) => Array.isArray(a) && a.length >= min && a.length <= max;
-    if (!list(atoms, 2, 64) || !atoms.every(a => typeof a === "string" && /^[A-Z][a-z]?$/.test(a)) ||
+    const elements = new Set(("H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr " +
+        "Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu " +
+        "Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Ac Th Pa U Np Pu Am Cm Bk Cf Es Fm Md No Lr Rf Db Sg Bh Hs Mt Ds Rg Cn Nh Fl Mc Lv Ts Og").split(" "));
+    if (!list(atoms, 2, 64) || !atoms.every(a => elements.has(a)) ||
         !list(bonds, 1, 96) || !list(frames, 1, 12)) return;
     const pair = p => list(p, 2) && p[0] !== p[1] && p.every(i => Number.isInteger(i) && i >= 0 && i < atoms.length);
     const key = ([i, j]) => Math.min(i, j) * 64 + Math.max(i, j);
@@ -55,7 +62,16 @@
     const ctx = flat.getContext("2d");
     if (!ctx) return;
     box.append(flat, bar, status);
+    if (axis) {
+        const note = create("div");
+        const [from, to] = axis.map(i => atoms[i] + (i + 1));
+        note.textContent = "Blue axis · " + from + " → " + to;
+        note.style.cssText = "text-align:center;font-size:13px;margin-bottom:8px";
+        box.insertBefore(note, bar);
+    }
     source.replaceWith(box);
+    const mounted = () => box.isConnected && box.parentElement === root && bar.parentElement === box &&
+        select.parentElement === bar && (flat.parentElement === box || gpu?.canvas.parentElement === box);
     const colors = {H: 0xb2c4d1, O: 0xe65d49, N: 0x417ad7, C: 0x506880, Cl: 0x21aa8a};
     const tint = i => colors[atoms[i]] ?? 0xbc8032;
     const size = i => atoms[i] === "H" ? 6 : 12;
@@ -63,6 +79,7 @@
     const css = n => "#" + n.toString(16).padStart(6, "0");
     let yaw, pitch, gpu, drag;
     function draw() {
+        if (!mounted()) return;
         const a = Math.cos(yaw), b = Math.sin(yaw), c = Math.cos(pitch), d = Math.sin(pitch);
         const coords = poses[select.selectedIndex].map(([x,y,z]) => {
             const depth = a*z - b*x;
@@ -139,18 +156,18 @@
         gpu = null;
     }
     const observer = new MutationObserver(() => {
-        if (box.parentElement !== root) { observer.disconnect(); release(); }
+        if (!mounted()) { observer.disconnect(); release(); }
     });
-    observer.observe(root, {childList:true});
+    observer.observe(root, {childList:true, subtree:true});
     function local() {
         release();
-        if (!box.isConnected) return;
+        if (!mounted()) return;
         status.textContent = "Local view. Drag or use arrow keys to rotate.";
         shade.hidden = true;
         draw();
     }
     function start(T) {
-        if (!box.isConnected) return;
+        if (!mounted()) return;
         const canvas = create("canvas");
         const renderer = new T.WebGLRenderer({canvas, alpha:true, antialias:true});
         renderer.setSize(680, 440, false);

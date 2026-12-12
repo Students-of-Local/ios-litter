@@ -1410,9 +1410,7 @@ private fun WidgetRow(
                 val shouldPush = escaped != lastEscaped || (data.isFinalized && !hasFinalized)
                 if (!shouldPush) return@AndroidView
                 webView.setTag(R.id.widget_webview_last_escaped, escaped)
-                if (data.isFinalized) {
-                    webView.setTag(R.id.widget_webview_document, true)
-                }
+                webView.setTag(R.id.widget_webview_document, data.isFinalized)
                 if (!shellReady) {
                     // Store raw html — `onPageFinished` will push it through
                     // `window._setContent` once morphdom is ready.
@@ -1885,6 +1883,16 @@ internal fun wrapWidgetHtml(
         window._setContent = function(html) {
             var root = document.getElementById('root');
             if (!root) return;
+            if (html.startsWith('<pre data-molecule>')) {
+                var pre = document.createElement('pre');
+                pre.setAttribute('data-molecule', '');
+                pre.style.cssText = 'white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text';
+                pre.textContent = html;
+                root.replaceChildren(pre);
+                window._attachHeightObserver();
+                window._reportHeight();
+                return;
+            }
             if (!window._morphReady || typeof morphdom !== 'function') {
                 try { root.innerHTML = html; } catch (_) {}
                 window._attachHeightObserver();

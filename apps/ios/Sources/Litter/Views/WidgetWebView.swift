@@ -130,6 +130,9 @@ struct WidgetWebView: UIViewRepresentable {
         coordinator.heightBinding = heightBinding
         let escaped = Self.escapeJS(widgetHTML)
         guard escaped != coordinator.lastEscapedHTML || (isFinalized && !coordinator.hasFinalized) else { return }
+        if escaped.hasPrefix("<pre data-molecule>") || coordinator.lastEscapedHTML?.hasPrefix("<pre data-molecule>") == true {
+            coordinator.hasFinalized = false
+        }
         coordinator.lastEscapedHTML = escaped
 
         if isFinalized && !coordinator.hasFinalized {
@@ -477,6 +480,16 @@ struct WidgetWebView: UIViewRepresentable {
     window._setContent = function(html) {
         if (!window._morphReady) { window._pending = html; return; }
         var root = document.getElementById('root');
+        if (html.startsWith('<pre data-molecule>')) {
+            var pre = document.createElement('pre');
+            pre.setAttribute('data-molecule', '');
+            pre.style.cssText = 'white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text';
+            pre.textContent = html;
+            root.replaceChildren(pre);
+            window._attachHeightObserver();
+            window._reportHeight();
+            return;
+        }
         var target = document.createElement('div');
         target.id = 'root';
         // Tolerate mid-stream HTML: an unclosed tag or half-parsed
