@@ -60,6 +60,11 @@ struct AppThreadLaunchConfig: Equatable, Sendable {
 struct ComposerFileAttachment: Identifiable, Equatable, Sendable {
     var label: String
     var path: String
+    var pickedURL: URL? = nil
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.label == rhs.label && lhs.path == rhs.path
+    }
 
     var id: String { "\(label)\u{0}\(path)" }
 }

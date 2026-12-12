@@ -1,3 +1,4 @@
+import QuickLook
 import SwiftUI
 import UIKit
 
@@ -264,15 +265,48 @@ struct ConversationComposerContentView: View {
     }
 }
 
+private final class ComposerFilePreview {
+    let url: URL
+    private let scoped: Bool
+
+    @MainActor
+    init?(_ url: URL) {
+        guard url.isFileURL else { return nil }
+        self.url = url
+        scoped = url.startAccessingSecurityScopedResource()
+        guard FileManager.default.isReadableFile(atPath: url.path),
+              QLPreviewController.canPreview(url as NSURL) else { return nil }
+    }
+
+    deinit {
+        if scoped { url.stopAccessingSecurityScopedResource() }
+    }
+}
+
 private struct ConversationComposerFileChipStrip: View {
     let files: [ComposerFileAttachment]
     let onRemove: (ComposerFileAttachment) -> Void
+    @State private var preview: ComposerFilePreview?
+    @State private var previewUnavailable = false
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 ForEach(files) { file in
                     HStack(spacing: LitterSpace.s) {
+                        if let url = file.pickedURL {
+                            Button {
+                                preview = ComposerFilePreview(url)
+                                previewUnavailable = preview == nil
+                            } label: {
+                                Image(systemName: "eye")
+                                    .foregroundStyle(LitterTheme.accent)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Preview \(file.label)")
+                        }
                         VStack(alignment: .leading, spacing: 1) {
                             Text(file.label)
                                 .litterFont(size: 15)
@@ -289,7 +323,7 @@ private struct ConversationComposerFileChipStrip: View {
                             Image(systemName: "xmark")
                                 .litterFont(size: 13, weight: .semibold)
                                 .foregroundStyle(LitterTheme.meta)
-                                .frame(width: 32, height: 32)
+                                .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -303,6 +337,15 @@ private struct ConversationComposerFileChipStrip: View {
                     )
                 }
             }
+        }
+        .quickLookPreview(Binding(
+            get: { preview?.url },
+            set: { if $0 == nil { preview = nil } }
+        ))
+        .alert("Preview unavailable", isPresented: $previewUnavailable) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("This file may have moved or its format may be unsupported.")
         }
     }
 }

@@ -27,6 +27,7 @@ Current automated checks:
 
 | Area | Hybrid runtime |
 |---|---|
+| Draft files | In Home and a conversation, pick a PDF and tap Open. Check that only the system chooser appears. Cancel or return from a viewer, confirm the text and file remain, then remove the file. With no available viewer or a revoked grant, confirm the system or app reports the failure and Remove still works. On iOS, verify Quick Look and dismiss it before removing the file. |
 | App launch | App launches and can start a local bridge-backed session |
 | Connect local/on-device | Success (`ServerConfig.local`) |
 | Connect remote server | Success |

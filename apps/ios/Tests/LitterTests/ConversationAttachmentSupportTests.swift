@@ -92,6 +92,22 @@ final class ConversationAttachmentSupportTests: XCTestCase {
         )
     }
 
+    func testPickedFileDoesNotChangeThePromptOrDuplicateTheAttachment() throws {
+        let url = URL(fileURLWithPath: "/tmp/Meeting notes.pdf")
+        guard case .file(let picked)? = ConversationAttachmentSupport.loadPickedFile(at: url) else {
+            return XCTFail("Expected a document")
+        }
+        let pathOnly = ComposerFileAttachment(label: "Meeting notes", path: url.path)
+        XCTAssertEqual(picked.pickedURL, url)
+        XCTAssertNil(pathOnly.pickedURL)
+        XCTAssertEqual(picked, pathOnly)
+        let payload = AppComposerPayload(text: "Read", additionalInputs: [], fileAttachments: [picked])
+        let inputs = payload.turnStartRequest(threadId: "test").input
+        XCTAssertEqual(inputs.count, 1)
+        guard case .text(let text, _)? = inputs.first else { return XCTFail("Expected text") }
+        XCTAssertEqual(text, "# Files mentioned by the user:\n\n## Meeting notes: \(url.path)\n\n## My request for Codex:\nRead")
+    }
+
     func testUnreadableNonImagePathCanStillBeMentionedAsFileAttachment() {
         let url = URL(fileURLWithPath: "/tmp/litter-missing-file.txt")
 
