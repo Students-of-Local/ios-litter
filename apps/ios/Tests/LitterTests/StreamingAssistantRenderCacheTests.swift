@@ -91,6 +91,27 @@ final class StreamingAssistantRenderCacheTests: XCTestCase {
         }
     }
 
+    func testMiddleCorrectionsAndNewLinesMatchColdParse() {
+        let padding = String(repeating: "abc ", count: 20)
+        let original = padding + "old " + padding
+        let corrected = padding + "new " + padding
+        let cases = [
+            (original, corrected),
+            (original, corrected + "more"),
+            (original + "\n", original + "\nmore"),
+            (original + "\n\n  ", original + "\n\n  more"),
+        ]
+
+        let cache = StreamingAssistantRenderCache.shared
+        for (before, after) in cases {
+            cache.reset()
+            _ = cache.segments(itemId: "stream", text: before)
+            let streamed = cache.segments(itemId: "stream", text: after)
+            let cold = cache.segments(itemId: "cold", text: after)
+            XCTAssertEqual(renderedContent(streamed), renderedContent(cold))
+        }
+    }
+
     /// Streaming a paragraph token by token must produce exactly the segments a
     /// cold parse of the same text produces. The incremental append path exists
     /// only to skip work, so any divergence here is a rendering bug.
