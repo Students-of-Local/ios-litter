@@ -91,6 +91,57 @@ final class StreamingAssistantRenderCacheTests: XCTestCase {
         }
     }
 
+    func testMathDelimiterSplitAcrossUpdatesMatchesColdParse() {
+        let cache = StreamingAssistantRenderCache.shared
+        let partial = "Inline \\(a+b\\"
+        _ = cache.segments(itemId: "stream", text: partial)
+        let streamed = cache.segments(itemId: "stream", text: partial + ")")
+        let cold = cache.segments(itemId: "cold", text: partial + ")")
+        XCTAssertEqual(renderedContent(streamed), renderedContent(cold))
+    }
+
+    func testWholeMessageAppendsPreserveTrimmedAndSplitBlocks() {
+        let cache = StreamingAssistantRenderCache.shared
+        for start in ["A plain message", "  Indented", "First\n\nSecond", "Café", "| a | b |", "**quoted**"] {
+            cache.reset()
+            var text = start
+            _ = cache.segments(itemId: "stream", text: text)
+            for (index, token) in [" grows", "  ", "again", " now "].enumerated() {
+                text += token
+                let streamed = cache.segments(itemId: "stream", text: text)
+                let cold = cache.segments(itemId: "cold-\(index)", text: text)
+                XCTAssertEqual(renderedContent(streamed), renderedContent(cold))
+            }
+        }
+    }
+
+    func testMiddleCorrectionsAndNewLinesMatchColdParse() {
+        let padding = String(repeating: "abc ", count: 20)
+        let original = padding + "old " + padding
+        let corrected = padding + "new " + padding
+        let anchored = String(repeating: "a", count: 1100) + "\n"
+            + String(repeating: "b", count: 100) + "\n"
+            + String(repeating: "c", count: 4094) + "\n"
+        let cases = [
+            (anchored, anchored + "more"),
+            ("Cafe\u{0301} tail", "Café tailxy"),
+            (original, corrected),
+            (original, corrected + "more"),
+            (original + "\n", original + "\nmore"),
+            (original + "\n\n  ", original + "\n\n  more"),
+            (original + "\n\u{00A0}", original + "\n\u{00A0}more"),
+        ]
+
+        let cache = StreamingAssistantRenderCache.shared
+        for (before, after) in cases {
+            cache.reset()
+            _ = cache.segments(itemId: "stream", text: before)
+            let streamed = cache.segments(itemId: "stream", text: after)
+            let cold = cache.segments(itemId: "cold", text: after)
+            XCTAssertEqual(renderedContent(streamed), renderedContent(cold))
+        }
+    }
+
     /// Streaming a paragraph token by token must produce exactly the segments a
     /// cold parse of the same text produces. The incremental append path exists
     /// only to skip work, so any divergence here is a rendering bug.

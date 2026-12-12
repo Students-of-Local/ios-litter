@@ -10,10 +10,6 @@ final class StreamingAssistantRenderCache {
         let prefixText: String
         let prefixSegments: [MessageRenderCache.AssistantSegment]
         let suffixSegments: [MessageRenderCache.AssistantSegment]
-        /// Cheap identity for `fullText`: UTF-8 length plus a bounded sample of
-        /// its head and tail bytes. Comparing the whole string on every cache
-        /// hit was O(message length) at streaming tick rate.
-        let signature: TextSignature
         /// Concatenated once at construction. The old computed property
         /// allocated a fresh array on every hit.
         let combinedSegments: [MessageRenderCache.AssistantSegment]
@@ -53,7 +49,6 @@ final class StreamingAssistantRenderCache {
             self.prefixSegments = prefixSegments
             self.suffixSegments = suffixSegments
             self.suffixNamespace = suffixNamespace
-            self.signature = TextSignature(fullText)
             let combined = prefixSegments + suffixSegments
             self.combinedSegments = combined
             self.lastIndex = max(0, combined.count - 1)
@@ -81,44 +76,6 @@ final class StreamingAssistantRenderCache {
         }
     }
 
-    /// UTF-8 length plus a hash of at most 64 leading and 64 trailing bytes.
-    /// `String.utf8.count` is O(1) for native strings and the sampling is
-    /// bounded, so building one is O(1) regardless of message length.
-    private struct TextSignature: Equatable {
-        let utf8Count: Int
-        /// Hash of the first `min(64, utf8Count)` bytes alone. A pure append
-        /// leaves it unchanged, which is what lets `extendEntry` prove that the
-        /// cached segments' prefix is still valid.
-        let headHash: Int
-        let sampleHash: Int
-
-        init(_ text: String) {
-            let utf8 = text.utf8
-            let count = utf8.count
-            var headHasher = Hasher()
-            var sampleHasher = Hasher()
-            sampleHasher.combine(count)
-            var taken = 0
-            for byte in utf8 {
-                if taken < 64 {
-                    headHasher.combine(byte)
-                }
-                sampleHasher.combine(byte)
-                taken += 1
-                if taken == 64 { break }
-            }
-            taken = 0
-            for byte in utf8.reversed() {
-                sampleHasher.combine(byte)
-                taken += 1
-                if taken == 64 { break }
-            }
-            self.utf8Count = count
-            self.headHash = headHasher.finalize()
-            self.sampleHash = sampleHasher.finalize()
-        }
-    }
-
     private let maxEntries = 128
     private let trimTarget = 96
     private let targetTailCharacters = 4096
@@ -134,16 +91,12 @@ final class StreamingAssistantRenderCache {
     private var accessCounter: UInt64 = 0
 
     func segments(itemId: String, text: String) -> [MessageRenderCache.AssistantSegment] {
-        let signature = TextSignature(text)
         if let cached = entries[itemId] {
-            if cached.signature == signature {
+            if cached.fullText == text {
                 touch(itemId)
                 return cached.combinedSegments
             }
-            // Streaming appends are the hot path: every token used to re-parse
-            // the whole message. Fold the appended run into the cached final
-            // chunk instead, which is O(appended).
-            if let extended = extendEntry(cached: cached, text: text, signature: signature) {
+            if let extended = extendEntry(cached: cached, text: text) {
                 entries[itemId] = extended
                 touch(itemId)
                 trimIfNeeded()
@@ -197,12 +150,20 @@ final class StreamingAssistantRenderCache {
             return rebuildEntry(itemId: itemId, text: text)
         }
 
-        let nextSuffixText = String(text.dropFirst(existing.prefixText.count))
+        let prefixLength = existing.prefixText.count
+        if Self.trailingChunkWhitespace(existing.fullText) == nil {
+            let anchor = stableAnchorOffset(for: text)
+            if anchor != prefixLength {
+                return rebuildEntry(itemId: itemId, text: text, anchor: anchor)
+            }
+        }
+
+        let nextSuffixText = String(text.dropFirst(prefixLength))
         if nextSuffixText.count > maxTailCharacters {
             return rebuildEntry(itemId: itemId, text: text)
         }
 
-        let suffixNamespace = "tail-\(existing.prefixText.count)"
+        let suffixNamespace = "tail-\(prefixLength)"
         let suffixSegments = parseSegments(
             text: nextSuffixText,
             itemId: itemId,
@@ -219,8 +180,8 @@ final class StreamingAssistantRenderCache {
         )
     }
 
-    private func rebuildEntry(itemId: String, text: String) -> Entry {
-        let anchor = stableAnchorOffset(for: text)
+    private func rebuildEntry(itemId: String, text: String, anchor knownAnchor: Int? = nil) -> Entry {
+        let anchor = knownAnchor ?? stableAnchorOffset(for: text)
         let prefixText = String(text.prefix(anchor))
         let suffixText = String(text.dropFirst(anchor))
 
@@ -250,43 +211,42 @@ final class StreamingAssistantRenderCache {
 
     /// Folds an appended run of plain text into the cached final chunk.
     ///
-    /// A streaming delta is almost always a plain append to the paragraph being
-    /// written, yet each tick used to re-run the whole parse: the Rust block
-    /// builder, `splitMarkdownBlocks`, the tail copy, and several `String.count`
-    /// grapheme walks, all O(message length). Extending the cached final chunk
-    /// makes the tick O(appended).
-    ///
     /// Returns nil — leaving the caller to re-parse — whenever the append could
     /// change how the text is split or transformed: when the text is not a pure
     /// append, when the final segment is not a markdown chunk, when the text
     /// already contains a URL that `linkify_bare_web_urls` may have rewritten,
     /// or when the appended bytes contain anything that can move a block
     /// boundary.
-    private func extendEntry(
-        cached: Entry,
-        text: String,
-        signature: TextSignature
-    ) -> Entry? {
+    private func extendEntry(cached: Entry, text: String) -> Entry? {
+        let offset = cached.fullText.utf8.count
         guard cached.lastCanAbsorbAppend,
               !cached.containsURLScheme,
-              signature.utf8Count > cached.signature.utf8Count,
-              signature.headHash == cached.signature.headHash
+              !cached.fullText.hasSuffix("\\"),
+              text.utf8.count > offset
         else { return nil }
 
-        let appendedBytes = text.utf8.suffix(
-            signature.utf8Count - cached.signature.utf8Count
-        )
+        let appendedBytes = text.utf8.dropFirst(offset)
         for byte in appendedBytes where byte >= 0x80 || Self.appendBoundaryBytes.contains(byte) {
             return nil
         }
 
-        // The sampled signature could in principle collide, so the splice point is
-        // checked too. That is O(1) and confines a mismatch to one stale tick
-        // instead of a wrongly spliced chunk.
-        let anchorStart = cached.signature.utf8Count - min(64, cached.signature.utf8Count)
-        guard text.utf8.dropFirst(anchorStart).prefix(cached.signature.utf8Count - anchorStart)
-            .elementsEqual(cached.fullText.utf8.dropFirst(anchorStart))
-        else { return nil }
+        // The splice offset is in bytes. A canonically equivalent String prefix
+        // can have a different byte length. Reparse if either buffer is unavailable.
+        var coversMessage = false
+        let unchanged = text.utf8.withContiguousStorageIfAvailable { bytes in
+            cached.fullText.utf8.withContiguousStorageIfAvailable { prefix in
+                guard let start = bytes.baseAddress, let old = prefix.baseAddress else { return false }
+                guard memcmp(start, old, prefix.count) == 0 else { return false }
+                if cached.lastMarkdown.utf8.count == offset {
+                    coversMessage = cached.lastMarkdown.utf8.withContiguousStorageIfAvailable {
+                        guard let markdown = $0.baseAddress else { return false }
+                        return markdown == old || memcmp(markdown, old, offset) == 0
+                    } ?? false
+                }
+                return true
+            } ?? false
+        }
+        guard unchanged == true else { return nil }
 
         // `splitMarkdownBlocks` trims whitespace off the end of every chunk, so
         // the whitespace the cached chunk lost is folded back in before the
@@ -300,13 +260,19 @@ final class StreamingAssistantRenderCache {
 
         var suffixSegments = cached.suffixSegments
         guard !suffixSegments.isEmpty else { return nil }
+        let markdown: String
+        if coversMessage, end == raw.count, cached.lastTrailingWhitespace.isEmpty {
+            markdown = text
+        } else {
+            markdown = cached.lastMarkdown + String(decoding: added, as: UTF8.self)
+        }
         let hash = Self.fnv1a(added, seed: cached.lastHash)
         let contentHash = Int(bitPattern: UInt(hash))
         let length = cached.lastLength + added.count
         suffixSegments[suffixSegments.count - 1] = MessageRenderCache.AssistantSegment(
             id: "\(cached.itemId)-\(cached.suffixNamespace)-md-\(cached.lastIndex)-\(length)-\(contentHash)",
             kind: .markdown(
-                cached.lastMarkdown + String(decoding: added, as: UTF8.self),
+                markdown,
                 stableIdentity(
                     itemId: cached.itemId,
                     namespace: cached.suffixNamespace,
@@ -366,28 +332,20 @@ final class StreamingAssistantRenderCache {
         return false
     }
 
-    /// Whitespace `splitMarkdownBlocks` trims off the end of the final chunk:
-    /// the run of spaces, tabs, and carriage returns after the last
-    /// non-whitespace byte of the final non-blank line. Blank lines at the end
-    /// are dropped by the block builder, so their whitespace is not part of the
-    /// chunk. Returns nil when the scan would have to look further back than
-    /// `limit` bytes, which keeps the cost bounded.
+    /// A trailing newline puts the next token on a new line, so the existing
+    /// final chunk cannot absorb it. Limit the scan on long whitespace runs.
     private nonisolated static func trailingChunkWhitespace(_ text: String, limit: Int = 4096) -> String? {
-        var whitespace: [UInt8] = []
-        var scanned = 0
-        for byte in text.utf8.reversed() {
-            scanned += 1
-            if scanned > limit { return nil }
-            switch byte {
-            case 0x0A:
-                whitespace.removeAll(keepingCapacity: true)
-            case 0x20, 0x09, 0x0D:
-                whitespace.append(byte)
-            default:
-                return String(decoding: whitespace.reversed(), as: UTF8.self)
+        var count = 0
+        for scalar in text.unicodeScalars.reversed() {
+            if scalar == " " || scalar == "\t" {
+                count += 1
+                if count >= limit { return nil }
+            } else {
+                guard !CharacterSet.whitespacesAndNewlines.contains(scalar) else { return nil }
+                break
             }
         }
-        return String(decoding: whitespace.reversed(), as: UTF8.self)
+        return String(text.unicodeScalars.suffix(count))
     }
 
     /// FNV-1a over `bytes`, seeded with a previous result so a chunk's hash can
