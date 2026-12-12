@@ -30,6 +30,7 @@ Current automated checks:
 | App launch | App launches and can start a local bridge-backed session |
 | Connect local/on-device | Success (`ServerConfig.local`) |
 | Connect remote server | Success |
+| Advanced > Canvi | Cancel an edited address and reopen. Only an opened HTTPS origin persists. Open each gallery, forget the server and reopen. A missing browser shows an error. |
 | Manual or saved SSH server | Prompts for SSH credentials, connects through SSH port forwarding, and never attempts `ws://host:22` directly |
 | SSH changed identity (saved server and terminal) | Both platforms decode the shared Rust challenge. Verify hostname and IPv6 targets: Cancel preserves the old pin; Replace stores only SHA256 fingerprint and retries successfully. Device acceptance pending. |
 | SSH changed identity (guided connect) | Both platforms route a changed host key from guided connect (probe, bootstrap, and SSH bridge paths) to the confirm modal instead of raw marker text; Replace syncs saved servers first so re-pinning works for servers saved this session. A changed key on a never-saved discovery target shows the confirm modal but Replace cannot reconnect it until the server is saved (tracked follow-up). Device acceptance pending. |

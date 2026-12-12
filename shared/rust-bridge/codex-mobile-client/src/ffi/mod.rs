@@ -7,6 +7,7 @@
 pub(crate) mod alleycat;
 mod android;
 mod app_store;
+mod canvas;
 mod client;
 mod errors;
 mod parser;

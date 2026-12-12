@@ -12,6 +12,9 @@ import uniffi.codex_mobile_client.AppServerTransportState
 import com.litter.android.state.displayLabel
 import com.litter.android.ui.LitterRadius
 import android.content.Context
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import uniffi.codex_mobile_client.canvasGalleries
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -1789,6 +1792,7 @@ private fun AdvancedScreen(
             }
 
             item { SectionHeader("Extras") }
+            item { CanviSettings() }
             item {
                 SettingsRow(
                     label = "Wake Pet",
@@ -2052,4 +2056,68 @@ private fun FontRow(name: String, fontFamily: FontFamily, isSelected: Boolean, o
         }
         if (isSelected) Icon(Icons.Default.Check, null, tint = LitterTheme.textPrimary, modifier = Modifier.size(18.dp))
     }
+}
+
+@Composable
+private fun CanviSettings() {
+    val context = LocalContext.current
+    var showing by remember { mutableStateOf(false) }
+    SettingsRow("Canvi", subtitle = "Whiteboards, designs and documents", onClick = { showing = true })
+    if (!showing) return
+
+    val prefs = remember(context) { context.getSharedPreferences("canvi", 0) }
+    var saved by remember { mutableStateOf(prefs.getString("origin", "").orEmpty()) }
+    var address by remember { mutableStateOf(saved) }
+    val links = remember(address) { canvasGalleries(address) }
+    var failed by remember { mutableStateOf(false) }
+    fun open(link: String, origin: String? = null) {
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
+            if (origin != null) {
+                prefs.edit().putString("origin", origin).apply()
+                showing = false
+            }
+            failed = false
+        } catch (_: android.content.ActivityNotFoundException) {
+            failed = true
+        } catch (_: SecurityException) {
+            failed = true
+        }
+    }
+    AlertDialog(
+        onDismissRequest = { showing = false },
+        title = { Text("Canvi") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("Open a gallery to save its server on this device. Create, edit and share in Canvi. Chat content stays here.")
+                OutlinedTextField(
+                    value = address,
+                    onValueChange = { address = it },
+                    label = { Text("Your Canvi server") },
+                    placeholder = { Text("https://canvi.team.ts.net:8443") },
+                    singleLine = true,
+                    isError = address.isNotEmpty() && links == null,
+                )
+                if (links != null) {
+                    TextButton(onClick = { open(links.whiteboard, links.origin) }) { Text("Whiteboards") }
+                    TextButton(onClick = { open(links.design, links.origin) }) { Text("Designs") }
+                    TextButton(onClick = { open(links.document, links.origin) }) { Text("Documents") }
+                } else if (address.isNotEmpty()) {
+                    Text("Enter an HTTPS server address without a path or sign-in details.")
+                }
+                TextButton(onClick = { open("https://canvi.sybilsolutions.ai/#setup") }) { Text("Set up Canvi with Tailscale") }
+                if (failed) Text("Couldn’t open the browser.")
+            }
+        },
+        confirmButton = { TextButton(onClick = { showing = false }) { Text("Close") } },
+        dismissButton = {
+            if (saved.isNotEmpty()) {
+                TextButton(onClick = {
+                    prefs.edit().remove("origin").apply()
+                    address = ""
+                    saved = ""
+                }) { Text("Forget server") }
+            }
+        },
+    )
 }

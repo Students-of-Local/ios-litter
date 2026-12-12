@@ -264,6 +264,10 @@ struct SettingsView: View {
                 .accessibilityIdentifier("settings.category.pets")
                 .settingsRowBackground()
 
+                category("Canvi", "scribble", id: "settings.category.canvi") {
+                    settingsPage("Canvi") { CanviSettings() }
+                }
+
                 Link(destination: URL(string: "https://localstudio.ai")!) {
                     HStack(spacing: LitterSpace.m) {
                         SettingsRowLabel(title: "Local Studio", systemImage: "sparkles", value: "localstudio.ai")
@@ -1465,5 +1469,62 @@ extension View {
     /// Row fill shared by every settings list.
     func settingsRowBackground() -> some View {
         listRowBackground(LitterTheme.surface.opacity(0.6))
+    }
+}
+
+private struct CanviSettings: View {
+    @Environment(\.openURL) private var openURL
+    @AppStorage("canviOrigin") private var saved = ""
+    @State private var address = ""
+    @State private var failed = false
+
+    var body: some View {
+        Section {
+            TextField("https://canvi.team.ts.net:8443", text: $address)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .accessibilityLabel("Canvi server")
+            if !saved.isEmpty {
+                Button("Forget Server", role: .destructive) {
+                    saved = ""
+                    address = ""
+                }
+            }
+        } header: {
+            Text("Your Canvi server")
+        } footer: {
+            Text("Open a gallery to save its server on this device. Create, edit and share in Canvi. Chat content stays here.")
+        }
+        .onAppear { address = saved }
+        if let links = canvasGalleries(address: address) {
+            Section("Open in browser") {
+                gallery("Whiteboards", "scribble", links.whiteboard, links.origin)
+                gallery("Designs", "square.on.square", links.design, links.origin)
+                gallery("Documents", "doc.text", links.document, links.origin)
+            }
+        } else if !address.isEmpty {
+            Text("Enter an HTTPS server address without a path or sign-in details.")
+        }
+        Button("Set up Canvi with Tailscale") {
+            open("https://canvi.sybilsolutions.ai/#setup", origin: nil)
+        }
+        .alert("Couldn’t open the browser.", isPresented: $failed) {
+            Button("OK", role: .cancel) {}
+        }
+    }
+
+    private func gallery(_ name: String, _ symbol: String, _ link: String, _ origin: String) -> some View {
+        Button { open(link, origin: origin) } label: {
+            Label(name, systemImage: symbol)
+        }
+    }
+
+    private func open(_ link: String, origin: String?) {
+        guard let url = URL(string: link) else { failed = true; return }
+        openURL(url) { accepted in
+            if accepted, let origin { saved = origin }
+            failed = !accepted
+        }
     }
 }
