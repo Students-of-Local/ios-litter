@@ -27,7 +27,6 @@ Current automated checks:
 
 | Area | Hybrid runtime |
 |---|---|
-| Draft files | In Home and a conversation, pick a PDF and tap Open. Check that only the system chooser appears. Cancel or return from a viewer, confirm the text and file remain, then remove the file. With no available viewer or a revoked grant, confirm the system or app reports the failure and Remove still works. On iOS, verify Quick Look and dismiss it before removing the file. |
 | App launch | App launches and can start a local bridge-backed session |
 | Connect local/on-device | Success (`ServerConfig.local`) |
 | Connect remote server | Success |
@@ -41,6 +40,7 @@ Current automated checks:
 | Thread start/resume fallback sandbox | `workspace-write` with `danger-full-access` fallback when Linux sandboxing is unavailable |
 | Thread turn pagination (v0.125+ remote) | Conversation opens with the last 5 turns; "Load earlier messages" fetches older 5-turn pages via `thread/turns/list` |
 | Thread turn pagination fallback (v0.124 remote) | Capability flips off via response inspection; embedded turns load fully; "Load earlier" is hidden |
+| Draft files | In Home and a conversation, pick a PDF and tap Open. Check that only the system chooser appears. Cancel or return from a viewer, confirm the text and file remain, then remove the file. With no available viewer or a revoked grant, confirm the system or app reports the failure and Remove still works. On iOS, verify Quick Look and dismiss it before removing the file. |
 | Multi-turn history and rendering | Follow-ups retain existing expansion; authoritative turn boundaries and late provenance are covered by unit tests. Expanded message/tool-group entries use individual lazy rows, with a 500-message fixture. Shared Rust covers stale reads, partial hydration and late completion. See [review and validation contract](../../../docs/MULTI_TURN_REVIEW.md); production-device latency remains a separate acceptance check. |
 
 ## Terminal UX Matrix
