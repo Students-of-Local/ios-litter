@@ -150,12 +150,20 @@ final class StreamingAssistantRenderCache {
             return rebuildEntry(itemId: itemId, text: text)
         }
 
-        let nextSuffixText = String(text.dropFirst(existing.prefixText.count))
+        let prefixLength = existing.prefixText.count
+        if Self.trailingChunkWhitespace(existing.fullText) == nil {
+            let anchor = stableAnchorOffset(for: text)
+            if anchor != prefixLength {
+                return rebuildEntry(itemId: itemId, text: text, anchor: anchor)
+            }
+        }
+
+        let nextSuffixText = String(text.dropFirst(prefixLength))
         if nextSuffixText.count > maxTailCharacters {
             return rebuildEntry(itemId: itemId, text: text)
         }
 
-        let suffixNamespace = "tail-\(existing.prefixText.count)"
+        let suffixNamespace = "tail-\(prefixLength)"
         let suffixSegments = parseSegments(
             text: nextSuffixText,
             itemId: itemId,
@@ -172,8 +180,8 @@ final class StreamingAssistantRenderCache {
         )
     }
 
-    private func rebuildEntry(itemId: String, text: String) -> Entry {
-        let anchor = stableAnchorOffset(for: text)
+    private func rebuildEntry(itemId: String, text: String, anchor knownAnchor: Int? = nil) -> Entry {
+        let anchor = knownAnchor ?? stableAnchorOffset(for: text)
         let prefixText = String(text.prefix(anchor))
         let suffixText = String(text.dropFirst(anchor))
 

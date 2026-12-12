@@ -104,7 +104,12 @@ final class StreamingAssistantRenderCacheTests: XCTestCase {
         let padding = String(repeating: "abc ", count: 20)
         let original = padding + "old " + padding
         let corrected = padding + "new " + padding
+        let anchored = String(repeating: "a", count: 1100) + "\n"
+            + String(repeating: "b", count: 100) + "\n"
+            + String(repeating: "c", count: 4094) + "\n"
         let cases = [
+            (anchored, anchored + "more"),
+            ("Cafe\u{0301} tail", "Café tailxy"),
             (original, corrected),
             (original, corrected + "more"),
             (original + "\n", original + "\nmore"),
