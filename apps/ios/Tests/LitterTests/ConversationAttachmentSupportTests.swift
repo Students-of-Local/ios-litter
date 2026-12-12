@@ -18,6 +18,33 @@ final class ConversationAttachmentSupportTests: XCTestCase {
         XCTAssertEqual(url, "data:image/png;base64,abc")
     }
 
+    func testOnlyPickedStandaloneMediaCanPlayInTheComposer() throws {
+        for ext in ["MP3", "m4a", "wav", "mp4", "mov"] {
+            let url = URL(fileURLWithPath: "/tmp/Recording.\(ext)")
+            guard case .file(let picked)? = ConversationAttachmentSupport.loadPickedFile(at: url),
+                  case .file(let dropped)? = ConversationAttachmentSupport.loadDroppedFile(at: url) else {
+                return XCTFail("Expected a recording")
+            }
+            XCTAssertEqual(picked, dropped)
+            XCTAssertNil(dropped.mediaURL)
+            XCTAssertNil(ComposerFileAttachment(label: picked.label, path: url.path).mediaURL)
+            for (first, second) in [(dropped, picked), (picked, dropped)] {
+                var files: [ComposerFileAttachment] = []
+                ConversationAttachmentSupport.attach(first, to: &files)
+                XCTAssertEqual(files.count, 1)
+                XCTAssertEqual(files.first?.mediaURL, first.mediaURL)
+                ConversationAttachmentSupport.attach(second, to: &files)
+                XCTAssertEqual(files.count, 1)
+                XCTAssertEqual(files.first?.mediaURL, url)
+            }
+        }
+        for text in ["file:///tmp/list.m3u8", "file:///tmp/paper.pdf", "file://other/test.mp3",
+                     "https://example.org/clip.mp4", "custom:///tmp/clip.mp4"] {
+            let source = try XCTUnwrap(URL(string: text))
+            XCTAssertNil(ComposerFileAttachment(label: "audio", path: source.path, pickedURL: source).mediaURL)
+        }
+    }
+
     func testPreparedAttachmentCreatesImageUserInput() throws {
         let attachment = try XCTUnwrap(
             PreparedImageAttachment(

@@ -39,6 +39,19 @@ enum ConversationAttachmentSupport {
         }.value
     }
 
+    static func loadDroppedFile(at url: URL) -> PickedComposerFile? {
+        if shouldLoadAsImageOnly(url) { return loadPickedFile(at: url) }
+        return .file(ComposerFileAttachment(label: fileLabel(for: url), path: url.path))
+    }
+
+    static func attach(_ file: ComposerFileAttachment, to files: inout [ComposerFileAttachment]) {
+        if let index = files.firstIndex(of: file) {
+            if file.pickedURL != nil { files[index] = file }
+        } else {
+            files.append(file)
+        }
+    }
+
     static func loadPickedFile(at url: URL) -> PickedComposerFile? {
         let scoped = url.startAccessingSecurityScopedResource()
         defer {
@@ -58,7 +71,8 @@ enum ConversationAttachmentSupport {
         return .file(
             ComposerFileAttachment(
                 label: fileLabel(for: url),
-                path: url.path
+                path: url.path,
+                pickedURL: url.isFileURL ? url : nil
             )
         )
     }
