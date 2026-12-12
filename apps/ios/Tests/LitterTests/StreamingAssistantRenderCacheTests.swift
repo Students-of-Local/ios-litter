@@ -102,7 +102,7 @@ final class StreamingAssistantRenderCacheTests: XCTestCase {
 
     func testWholeMessageAppendsPreserveTrimmedAndSplitBlocks() {
         let cache = StreamingAssistantRenderCache.shared
-        for start in ["A plain message", "  Indented", "First\n\nSecond", "Café"] {
+        for start in ["A plain message", "  Indented", "First\n\nSecond", "Café", "| a | b |", "**quoted**"] {
             cache.reset()
             var text = start
             _ = cache.segments(itemId: "stream", text: text)
