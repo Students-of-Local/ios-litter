@@ -21,7 +21,7 @@ final class PairScreenTests: XCTestCase {
         app.open(try XCTUnwrap(URL(string: "localstudio://pair?k=\(key)&c=\(code)&n=workstation&u=ws%3A%2F%2F127.0.0.1%3A1")))
         XCTAssertTrue(app.staticTexts[route].waitForExistence(timeout: 30))
         XCTAssertFalse(app.staticTexts["Pairing\u{2026}"].exists)
-        app.buttons["Pair"].firstMatch.tap()
+        app.buttons["Pair"].tap()
         XCTAssertTrue(app.buttons["Paste Link"].waitForExistence(timeout: 20))
     }
 }

@@ -170,7 +170,11 @@ final class Store {
     }
 
     private func show(_ hosts: [HostView]) {
+        let isFirst = self.hosts == nil
         self.hosts = hosts
+        if isFirst {
+            showPairing()
+        }
         if pairing != .working {
             isPairingFirst = false
         }
@@ -240,14 +244,18 @@ final class Store {
     }
 
     func openLink(_ url: URL) {
-        if !needsPairing {
-            sheet = .pair
-        }
         let link = url.absoluteString
         if let offer = readLink(link: link) {
             pairing = .offered(offer, link: link)
         } else {
             pairing = .failed("That link is not a Local Studio pairing link.")
+        }
+        showPairing()
+    }
+
+    private func showPairing() {
+        if hosts != nil, !needsPairing, pairing != .idle {
+            sheet = .pair
         }
     }
 
