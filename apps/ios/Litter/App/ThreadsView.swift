@@ -18,8 +18,9 @@ struct ThreadsView: View {
 private typealias ThreadPage = UIHostingController<ThreadView>
 
 @MainActor
-private func inboxStack(_ store: Store) -> UINavigationController {
-    let stack = UINavigationController(rootViewController: UIHostingController(rootView: InboxView(store: store)))
+private func inboxStack(_ store: Store, search: SearchFieldPlacement) -> UINavigationController {
+    let inbox = InboxView(store: store, searchPlacement: search)
+    let stack = UINavigationController(rootViewController: UIHostingController(rootView: inbox))
     stack.navigationBar.prefersLargeTitles = true
     return stack
 }
@@ -43,7 +44,7 @@ private struct Pages: UIViewControllerRepresentable {
     }
 
     func makeUIViewController(context: Context) -> UINavigationController {
-        let stack = inboxStack(store)
+        let stack = inboxStack(store, search: .automatic)
         stack.delegate = context.coordinator
         return stack
     }
@@ -77,7 +78,7 @@ private struct Columns: UIViewControllerRepresentable {
 
     func makeUIViewController(context: Context) -> UISplitViewController {
         let columns = UISplitViewController(style: .doubleColumn)
-        columns.setViewController(inboxStack(store), for: .primary)
+        columns.setViewController(inboxStack(store, search: .navigationBarDrawer(displayMode: .always)), for: .primary)
         columns.setViewController(UINavigationController(), for: .secondary)
         return columns
     }

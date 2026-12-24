@@ -4,7 +4,7 @@ final class HostFlowTests: XCTestCase {
     @MainActor
     func testPairStartContinueAndOpenChanges() throws {
         continueAfterFailure = false
-        let app = XCUIApplication()
+        let app = turnedApp()
         app.launchEnvironment["LITTER_PAIRING_LINK"] = try setting("LITTER_PAIRING_LINK")
         app.launch()
         answerNotificationQuestion()
@@ -28,10 +28,13 @@ final class HostFlowTests: XCTestCase {
     @MainActor
     func testTheSavedThreadReadsWithoutTheComputer() throws {
         continueAfterFailure = false
-        let app = XCUIApplication()
+        let app = turnedApp()
         app.launch()
         openThread(try setting("LITTER_THREAD_TITLE"), in: app)
         XCTAssertTrue(reply("1234", in: app).waitForExistence(timeout: 20))
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCTAssertTrue(app.searchFields.firstMatch.isHittable)
+        }
         let unreachable = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "is unreachable")).firstMatch
         XCTAssertTrue(unreachable.waitForExistence(timeout: 60))
     }
@@ -39,7 +42,7 @@ final class HostFlowTests: XCTestCase {
     @MainActor
     func testTheThreadContinuesOnceTheComputerIsBack() throws {
         continueAfterFailure = false
-        let app = XCUIApplication()
+        let app = turnedApp()
         app.launch()
         openThread(try setting("LITTER_THREAD_TITLE"), in: app)
         send("Reply with only the product of 111 and 7, as digits without a separator.", in: app)
@@ -52,6 +55,14 @@ final class HostFlowTests: XCTestCase {
             throw XCTSkip("tools/flow/ios.sh sets \(name) and runs the host this test talks to.")
         }
         return value
+    }
+
+    @MainActor
+    private func turnedApp() -> XCUIApplication {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCUIDevice.shared.orientation = .landscapeLeft
+        }
+        return XCUIApplication()
     }
 
     @MainActor

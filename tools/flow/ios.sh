@@ -33,4 +33,4 @@ kill $serving; wait $serving || true
 run testTheSavedThreadReadsWithoutTheComputer
 serve
 run testTheThreadContinuesOnceTheComputerIsBack
-echo "the iPhone flow passed"
+echo "the flow passed"

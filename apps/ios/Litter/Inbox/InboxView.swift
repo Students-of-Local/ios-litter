@@ -2,6 +2,7 @@ import SwiftUI
 
 struct InboxView: View {
     @Bindable var store: Store
+    let searchPlacement: SearchFieldPlacement
     @State private var query = ""
     @State private var found: [String: Loading<[Hit]>] = [:]
     @State private var folded = Set(InboxGroup.folded)
@@ -19,7 +20,7 @@ struct InboxView: View {
         .overlay { empty }
         .safeAreaInset(edge: .bottom, spacing: 0) { ConnectionLines(store: store) }
         .navigationTitle("Threads")
-        .searchable(text: $query, isPresented: $store.searching, prompt: "Search threads")
+        .searchable(text: $query, isPresented: $store.searching, placement: searchPlacement, prompt: "Search threads")
         .refreshable { await reconnect() }
         .toolbar { toolbar }
         .modifier(ThreadPrompts(store: store, prompt: $prompt))
