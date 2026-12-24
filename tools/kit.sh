@@ -3,7 +3,7 @@ set -eu
 case "${1:-}" in
 simulator) triple=aarch64-apple-ios-sim sdk=iphonesimulator ;;
 device) triple=aarch64-apple-ios sdk=iphoneos ;;
-*) echo "usage: tools/kit-ios.sh simulator|device" >&2; exit 2 ;;
+*) echo "usage: tools/kit.sh simulator|device" >&2; exit 2 ;;
 esac
 root=$(cd "$(dirname "$0")/.." && pwd)
 out="$root/apps/ios/Generated"

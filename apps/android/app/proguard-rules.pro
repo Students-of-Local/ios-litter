@@ -1,5 +1,0 @@
--keep class com.sun.jna.** { *; }
--keep class * extends com.sun.jna.** { *; }
--keep class ai.localstudio.kit.** { *; }
--keepattributes RuntimeVisibleAnnotations,InnerClasses,EnclosingMethod
--dontwarn java.awt.**

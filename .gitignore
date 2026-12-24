@@ -5,13 +5,6 @@ apps/ios/Generated/
 apps/ios/build/
 DerivedData/
 **/target/
-apps/android/.gradle/
-apps/android/.kotlin/
-apps/android/build/
-apps/android/app/build/
-local.properties
-.idea/
-*.iml
 *.log
 *.tmp
 node_modules/

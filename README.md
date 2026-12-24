@@ -1,6 +1,6 @@
-# Litter
+# Litter for iPhone and iPad
 
-The phone app of [Local Studio](https://github.com/Students-of-Local/local-studio), for iPhone, iPad and Android.
+The phone app of [Local Studio](https://github.com/Students-of-Local/local-studio), for iPhone and iPad. The Android app is [android-litter](https://github.com/Students-of-Local/android-litter).
 
 Pair it with your computer once. Then every thread on that computer is on your phone, live: read along, answer, steer or stop a run, start a new thread, review the changes, commit and push.
 
