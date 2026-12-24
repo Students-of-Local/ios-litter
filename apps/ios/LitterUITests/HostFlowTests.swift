@@ -2,35 +2,77 @@ import XCTest
 
 final class HostFlowTests: XCTestCase {
     @MainActor
-    func testPairStartReadAndOpenChanges() throws {
+    func testPairStartContinueAndOpenChanges() throws {
         continueAfterFailure = false
-        guard let link = ProcessInfo.processInfo.environment["LITTER_PAIRING_LINK"] else {
-            throw XCTSkip("Set LITTER_PAIRING_LINK to a link from local-studio-host --pair.")
-        }
         let app = XCUIApplication()
-        app.launchEnvironment["LITTER_PAIRING_LINK"] = link
+        app.launchEnvironment["LITTER_PAIRING_LINK"] = try setting("LITTER_PAIRING_LINK")
         app.launch()
         answerNotificationQuestion()
 
         let newThread = app.buttons["New Thread"].firstMatch
         XCTAssertTrue(newThread.waitForExistence(timeout: 30))
         newThread.tap()
+        send("Reply with only the product of 127 and 43, as digits without a separator.", in: app)
+        XCTAssertTrue(app.buttons["Thread Menu"].waitForExistence(timeout: 60))
+        XCTAssertTrue(reply("5461", in: app).waitForExistence(timeout: 180))
 
-        let composer = app.textViews["composer"]
-        XCTAssertTrue(composer.waitForExistence(timeout: 10))
-        composer.tap()
-        composer.typeText("Reply with only the product of 127 and 43, as digits without a separator.")
-        app.buttons["Send"].tap()
+        send("Now reply with only the sum of 1000 and 234, as digits without a separator.", in: app)
+        XCTAssertTrue(reply("1234", in: app).waitForExistence(timeout: 180))
 
-        let menu = app.buttons["Thread Menu"]
-        XCTAssertTrue(menu.waitForExistence(timeout: 60))
-        let reply = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "5461")).firstMatch
-        XCTAssertTrue(reply.waitForExistence(timeout: 180))
-
-        menu.tap()
+        app.buttons["Thread Menu"].tap()
         app.buttons["Changes"].tap()
         XCTAssertTrue(app.navigationBars["Changes"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["Working tree"].waitForExistence(timeout: 10))
+    }
+
+    @MainActor
+    func testTheSavedThreadReadsWithoutTheComputer() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        openThread(try setting("LITTER_THREAD_TITLE"), in: app)
+        XCTAssertTrue(reply("1234", in: app).waitForExistence(timeout: 20))
+        let unreachable = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "is unreachable")).firstMatch
+        XCTAssertTrue(unreachable.waitForExistence(timeout: 60))
+    }
+
+    @MainActor
+    func testTheThreadContinuesOnceTheComputerIsBack() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        openThread(try setting("LITTER_THREAD_TITLE"), in: app)
+        send("Reply with only the product of 111 and 7, as digits without a separator.", in: app)
+        XCTAssertTrue(reply("777", in: app).waitForExistence(timeout: 180))
+    }
+
+    @MainActor
+    private func setting(_ name: String) throws -> String {
+        guard let value = ProcessInfo.processInfo.environment[name] else {
+            throw XCTSkip("tools/flow/ios.sh sets \(name) and runs the host this test talks to.")
+        }
+        return value
+    }
+
+    @MainActor
+    private func openThread(_ title: String, in app: XCUIApplication) {
+        let row = app.staticTexts[title].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 30))
+        row.tap()
+    }
+
+    @MainActor
+    private func send(_ text: String, in app: XCUIApplication) {
+        let composer = app.textViews["composer"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 20))
+        composer.tap()
+        composer.typeText(text)
+        app.buttons["Send"].tap()
+    }
+
+    @MainActor
+    private func reply(_ digits: String, in app: XCUIApplication) -> XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", digits)).firstMatch
     }
 
     @MainActor
