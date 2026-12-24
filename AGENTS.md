@@ -13,7 +13,7 @@ The iPhone and iPad app of [Local Studio](https://github.com/Students-of-Local/l
 ## Rules
 
 - A behavior both apps have looks and reads the same on both, each with its platform's own controls.
-- What the app shows is a value. A `Change` turns one value into the next in a pure function; only `Store` and `ThreadModel` touch the phone and iOS. No flag that another callback has to clear. `TranscriptList` is the exception: it follows the scroll view.
+- What the app shows is a value. A `Change` turns one value into the next in a pure function; only `Store` and `ThreadModel` touch the phone and iOS. No flag that another callback has to clear. Two exceptions: `TranscriptList` follows the scroll view, and `ThreadModel.isLoadingOlder` holds back a second request for older messages while one is in flight.
 - A streamed token redraws one row. Lists are lazy and keyed by item id. No Markdown parsing on the main thread for items that did not change.
 - The device key lives in the Keychain and never leaves the device. No analytics, no third party hears about a pairing or a thread.
 - Nothing claims notifications while the app is closed: there is no push service.
