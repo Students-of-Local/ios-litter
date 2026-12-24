@@ -2,7 +2,6 @@ import SwiftUI
 
 struct InboxView: View {
     @Bindable var store: Store
-    let isCompact: Bool
     @State private var query = ""
     @State private var found: [String: Loading<[Hit]>] = [:]
     @State private var folded = Set(InboxGroup.folded)
@@ -92,7 +91,7 @@ struct InboxView: View {
         Binding(
             get: { store.open },
             set: { key in
-                if key != nil || isCompact { store.show(key, seek: key.flatMap(seek)) }
+                if let key { store.show(key, seek: seek(key)) }
             }
         )
     }

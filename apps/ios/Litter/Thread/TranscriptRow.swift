@@ -20,7 +20,7 @@ struct TranscriptRow: View {
                 ItemRow(thread: thread, model: model)
             }
         case .tools(let id):
-            if let group = thread.group(id) {
+            if let group = thread.groups[id] {
                 ToolGroupRow(thread: thread, group: group)
             }
         case .outbound(let id):

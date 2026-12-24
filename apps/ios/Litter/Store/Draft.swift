@@ -57,7 +57,6 @@ final class Draft {
 
     @ObservationIgnored private let file: URL
     @ObservationIgnored private let complain: (String) -> Void
-    @ObservationIgnored private var unsaved = false
     @ObservationIgnored private var saver: Task<Void, Never>?
 
     init(file: URL, complain: @escaping (String) -> Void) {
@@ -104,7 +103,7 @@ final class Draft {
     }
 
     func saveNow() {
-        guard unsaved else { return }
+        guard saver != nil else { return }
         do {
             try DraftFile.write(content, to: file)
         } catch {
@@ -117,22 +116,13 @@ final class Draft {
     }
 
     private func saveSoon() {
-        unsaved = true
         guard saver == nil else { return }
         saver = Task {
-            await save()
+            try? await Task.sleep(for: .milliseconds(400))
             saver = nil
-        }
-    }
-
-    private func save() async {
-        while unsaved {
             do {
-                try await Task.sleep(for: .milliseconds(400))
-                unsaved = false
                 try await DraftWriter.shared.write(content, to: file)
             } catch {
-                unsaved = false
                 complain("Could not save the draft: \(error.localizedDescription)")
             }
         }

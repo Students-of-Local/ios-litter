@@ -54,37 +54,6 @@ private struct SheetContent: View {
     }
 }
 
-private struct ThreadsView: View {
-    let store: Store
-    @Environment(\.horizontalSizeClass) private var width
-
-    var body: some View {
-        NavigationSplitView(preferredCompactColumn: column) {
-            InboxView(store: store, isCompact: width == .compact)
-        } detail: {
-            detail
-        }
-    }
-
-    @ViewBuilder private var detail: some View {
-        if let thread = store.thread, store.open != nil || width == .compact {
-            ThreadView(store: store, thread: thread)
-                .id(ObjectIdentifier(thread))
-        } else {
-            ContentUnavailableView("No Thread Selected", systemImage: "bubble.left")
-        }
-    }
-
-    private var column: Binding<NavigationSplitViewColumn> {
-        Binding(
-            get: { store.open == nil ? .sidebar : .detail },
-            set: { column in
-                if column == .sidebar { store.show(nil) }
-            }
-        )
-    }
-}
-
 struct NoticeStack: View {
     let store: Store
 

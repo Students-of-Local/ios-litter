@@ -20,7 +20,6 @@ final class ItemModel: Identifiable {
     @ObservationIgnored private let thread: ThreadKey
     @ObservationIgnored private var streams: [Int: MarkdownStream] = [:]
     @ObservationIgnored private var parser: Task<Void, Never>?
-    @ObservationIgnored private var isWanted = false
 
     init(_ item: Item, thread: ThreadKey) {
         id = item.id
@@ -31,15 +30,15 @@ final class ItemModel: Identifiable {
     func take(_ next: Item) {
         guard next != item else { return }
         item = next
-        if isWanted {
+        if answer != nil {
             readAnswer()
         }
     }
 
     func appear() {
-        guard !isWanted else { return }
-        isWanted = true
-        readAnswer()
+        if answer == nil {
+            readAnswer()
+        }
     }
 
     func prepare() async {
@@ -48,11 +47,7 @@ final class ItemModel: Identifiable {
     }
 
     private func readAnswer() {
-        guard case .assistant(let blocks, let streaming, let error, let files) = item.kind else {
-            if answer != nil { answer = nil }
-            return
-        }
-        guard parser == nil else { return }
+        guard parser == nil, case .assistant(let blocks, let streaming, let error, let files) = item.kind else { return }
         if !streaming, let parts = cached(blocks) {
             answer = AnswerContent(parts: parts, isStreaming: false, error: error, files: files)
             return
@@ -85,17 +80,13 @@ final class ItemModel: Identifiable {
     }
 
     private func cached(_ blocks: [Block]) -> [AnswerPart]? {
-        var parts: [AnswerPart] = []
-        for (index, block) in blocks.enumerated() {
+        let parts = blocks.enumerated().compactMap { index, block -> AnswerPart? in
             switch block {
-            case .thinking(let text):
-                parts.append(.thinking(text))
-            case .text(let text):
-                guard let known = MarkdownCache.blocks(thread, item: id, part: index, text: text) else { return nil }
-                parts.append(.text(known))
+            case .thinking(let text): .thinking(text)
+            case .text(let text): MarkdownCache.blocks(thread, item: id, part: index, text: text).map(AnswerPart.text)
             }
         }
-        return parts
+        return parts.count == blocks.count ? parts : nil
     }
 
     private func keep(_ parts: [AnswerPart], of blocks: [Block]) {
@@ -110,25 +101,6 @@ final class ItemModel: Identifiable {
         switch block {
         case .thinking(let text): .thinking(text)
         case .text(let text): .text([.plain(text)])
-        }
-    }
-}
-
-@MainActor
-@Observable
-final class ToolGroup: Identifiable {
-    let id: UInt64
-    fileprivate(set) var tools: [ItemModel]
-    var isOpen = false
-
-    init(_ tools: [ItemModel], id: UInt64) {
-        self.id = id
-        self.tools = tools
-    }
-
-    func take(_ next: [ItemModel]) {
-        if tools.map(\.id) != next.map(\.id) {
-            tools = next
         }
     }
 }

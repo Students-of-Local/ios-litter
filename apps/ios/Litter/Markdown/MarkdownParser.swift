@@ -17,21 +17,9 @@ struct MarkdownBlock: Equatable, Sendable {
     }
 }
 
-struct MarkdownParser {
+enum MarkdownParser {
     private typealias Intent = AttributeScopes.FoundationAttributes.PresentationIntentAttribute
     private typealias Inline = AttributeScopes.FoundationAttributes.InlinePresentationIntentAttribute
-
-    private struct Pending {
-        let leaf: Int
-        var kind: MarkdownBlock.Kind
-        var list: Int?
-        var cell: (row: Int, column: Int)?
-    }
-
-    private var blocks: [MarkdownBlock] = []
-    private var pending: Pending?
-    private var markedItems: Set<Int> = []
-    private var previousList: Int?
 
     static func parse(_ text: String) -> [MarkdownBlock] {
         let options = AttributedString.MarkdownParsingOptions(
@@ -41,13 +29,13 @@ struct MarkdownParser {
         guard let parsed = try? AttributedString(markdown: text, options: options) else {
             return [.plain(text)]
         }
-        var parser = MarkdownParser()
-        for run in parsed.runs {
-            let fragment = fragment(AttributedString(parsed[run.range]), inline: run[Inline.self])
-            parser.take(fragment, components: run[Intent.self]?.components ?? [])
+        let runs = parsed.runs.map { run in
+            Run(
+                text: fragment(AttributedString(parsed[run.range]), inline: run[Inline.self]),
+                components: run[Intent.self]?.components ?? []
+            )
         }
-        parser.flush()
-        return parser.blocks
+        return blocks(runs.grouped { $0.leaf == $1.leaf }.map(Leaf.init))
     }
 
     private static func fragment(_ source: AttributedString, inline: InlinePresentationIntent?) -> AttributedString {
@@ -57,124 +45,118 @@ struct MarkdownParser {
         return source
     }
 
-    private mutating func take(_ fragment: AttributedString, components: [PresentationIntent.IntentType]) {
-        guard let leaf = components.first else {
-            open(-1, .paragraph(fragment, depth: 0, marker: nil, quote: 0), or: fragment)
-            return
+    private static func blocks(_ leaves: [Leaf]) -> [MarkdownBlock] {
+        let marked = Dictionary(
+            leaves.indices.compactMap { index in leaves[index].item.map { ($0, index) } },
+            uniquingKeysWith: { first, _ in first }
+        )
+        return leaves.indices.map { index in
+            let leaf = leaves[index]
+            let isFirstInItem = leaf.item.map { marked[$0] == index } ?? false
+            return MarkdownBlock(
+                kind: leaf.kind(isMarked: isFirstInItem),
+                isTight: index > 0 && leaf.isListed && leaves[index - 1].isListed
+            )
         }
-        if let table = components.first(where: Self.isTable) {
-            takeCell(fragment, table: table.identity, components: components)
-            return
-        }
+    }
+}
+
+private struct Run {
+    let text: AttributedString
+    let components: [PresentationIntent.IntentType]
+
+    var leaf: Int { (components.first(where: \.isTable) ?? components.first)?.identity ?? -1 }
+
+    var row: Int {
+        components.compactMap { component -> Int? in
+            if case .tableRow(let row) = component.kind { row } else { nil }
+        }.last ?? 0
+    }
+
+    var column: Int {
+        components.compactMap { component -> Int? in
+            if case .tableCell(let column) = component.kind { column } else { nil }
+        }.last ?? 0
+    }
+}
+
+private struct Leaf {
+    let runs: ArraySlice<Run>
+
+    private var components: [PresentationIntent.IntentType] { runs.first?.components ?? [] }
+
+    private var text: AttributedString { runs.map(\.text).joined() }
+
+    private var depth: Int { components.filter(\.isList).count }
+
+    private var isParagraph: Bool {
+        guard !components.contains(where: \.isTable), let leaf = components.first else { return false }
         switch leaf.kind {
+        case .header, .codeBlock, .thematicBreak: return false
+        default: return true
+        }
+    }
+
+    var isListed: Bool { isParagraph && depth > 0 }
+
+    var item: Int? {
+        guard isParagraph, components.count > 2, case .listItem = components[1].kind else { return nil }
+        return components[1].identity
+    }
+
+    func kind(isMarked: Bool) -> MarkdownBlock.Kind {
+        if components.contains(where: \.isTable) { return .table(rows) }
+        switch components.first?.kind {
         case .header(let level):
-            open(leaf.identity, .heading(level, fragment), or: fragment)
+            return .heading(level, text)
         case .codeBlock(let language):
-            open(leaf.identity, .code(language: language, text: String(fragment.characters)), or: fragment)
+            return .code(language: language, text: String(String(text.characters).reversed().drop { $0 == "\n" }.reversed()))
         case .thematicBreak:
-            open(leaf.identity, .rule, or: fragment)
+            return .rule
         default:
-            takeParagraph(fragment, leaf: leaf.identity, components: components)
+            return .paragraph(
+                text,
+                depth: depth,
+                marker: isMarked ? marker : nil,
+                quote: components.filter(\.isQuote).count
+            )
         }
     }
 
-    private mutating func takeParagraph(
-        _ fragment: AttributedString,
-        leaf: Int,
-        components: [PresentationIntent.IntentType]
-    ) {
-        if pending?.leaf == leaf {
-            extend(fragment)
-            return
-        }
-        let lists = components.filter(Self.isList)
-        let quote = components.filter(Self.isQuote).count
-        let marker = marker(components, depth: lists.count)
-        open(leaf, .paragraph(fragment, depth: lists.count, marker: marker, quote: quote), or: fragment)
-        pending?.list = lists.last?.identity
-    }
-
-    private mutating func marker(_ components: [PresentationIntent.IntentType], depth: Int) -> String? {
+    private var marker: String? {
         guard components.count > 2, case .listItem(let ordinal) = components[1].kind else { return nil }
-        guard markedItems.insert(components[1].identity).inserted else { return nil }
         if case .orderedList = components[2].kind { return "\(ordinal)." }
         return depth.isMultiple(of: 2) ? "\u{25E6}" : "\u{2022}"
     }
 
-    private mutating func open(_ leaf: Int, _ kind: MarkdownBlock.Kind, or fragment: AttributedString) {
-        if pending?.leaf == leaf {
-            extend(fragment)
-        } else {
-            flush()
-            pending = Pending(leaf: leaf, kind: kind)
+    private var rows: [[AttributedString]] {
+        let rows = Dictionary(grouping: runs, by: \.row)
+        return (0...(rows.keys.max() ?? 0)).map { row in
+            let columns = Dictionary(grouping: rows[row] ?? [], by: \.column)
+            return (0..<(columns.keys.max() ?? -1) + 1).map { (columns[$0] ?? []).map(\.text).joined() }
         }
     }
+}
 
-    private mutating func extend(_ fragment: AttributedString) {
-        guard let current = pending else { return }
-        switch current.kind {
-        case .paragraph(let content, let depth, let marker, let quote):
-            pending?.kind = .paragraph(content + fragment, depth: depth, marker: marker, quote: quote)
-        case .heading(let level, let content):
-            pending?.kind = .heading(level, content + fragment)
-        case .code(let language, let text):
-            pending?.kind = .code(language: language, text: text + String(fragment.characters))
-        case .rule, .table:
-            break
-        }
+private extension PresentationIntent.IntentType {
+    var isTable: Bool {
+        if case .table = kind { true } else { false }
     }
 
-    private mutating func takeCell(
-        _ fragment: AttributedString,
-        table: Int,
-        components: [PresentationIntent.IntentType]
-    ) {
-        if pending?.leaf != table {
-            flush()
-            pending = Pending(leaf: table, kind: .table([]))
-        }
-        var row = 0
-        var column = 0
-        for component in components {
-            switch component.kind {
-            case .tableCell(let index): column = index
-            case .tableRow(let index): row = index
-            default: break
-            }
-        }
-        guard let current = pending, case .table(var rows) = current.kind else { return }
-        while rows.count <= row { rows.append([]) }
-        while rows[row].count <= column { rows[row].append(AttributedString()) }
-        rows[row][column] += fragment
-        pending?.kind = .table(rows)
+    var isQuote: Bool {
+        if case .blockQuote = kind { true } else { false }
     }
 
-    private mutating func flush() {
-        guard let current = pending else { return }
-        pending = nil
-        let isTight = current.list != nil && previousList != nil
-        previousList = current.list
-        blocks.append(MarkdownBlock(kind: Self.trimmed(current.kind), isTight: isTight))
-    }
-
-    private static func trimmed(_ kind: MarkdownBlock.Kind) -> MarkdownBlock.Kind {
-        guard case .code(let language, var text) = kind else { return kind }
-        while text.hasSuffix("\n") { text.removeLast() }
-        return .code(language: language, text: text)
-    }
-
-    private static func isTable(_ component: PresentationIntent.IntentType) -> Bool {
-        if case .table = component.kind { true } else { false }
-    }
-
-    private static func isQuote(_ component: PresentationIntent.IntentType) -> Bool {
-        if case .blockQuote = component.kind { true } else { false }
-    }
-
-    private static func isList(_ component: PresentationIntent.IntentType) -> Bool {
-        switch component.kind {
+    var isList: Bool {
+        switch kind {
         case .orderedList, .unorderedList: true
         default: false
         }
+    }
+}
+
+private extension [AttributedString] {
+    func joined() -> AttributedString {
+        reduce(into: AttributedString()) { $0 += $1 }
     }
 }

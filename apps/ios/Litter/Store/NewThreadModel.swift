@@ -80,15 +80,10 @@ final class NewThreadModel {
 
 extension Catalog {
     init(merging catalogs: [Catalog]) {
-        self.init()
-        for catalog in catalogs {
-            for project in catalog.projects where !projects.contains(where: { $0.name == project.name }) {
-                projects.append(project)
-            }
-            for known in catalog.models where model(known.provider, known.id) == nil {
-                models.append(known)
-            }
-        }
+        self.init(
+            projects: catalogs.flatMap(\.projects).uniqued(by: \.name),
+            models: catalogs.flatMap(\.models).uniqued { [$0.provider, $0.id] }
+        )
     }
 
     func project(_ id: String?) -> Project? {

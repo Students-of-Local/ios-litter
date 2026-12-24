@@ -52,13 +52,17 @@ struct GitSection: View {
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
     }
 
-    private var isBusy: Bool { thread.gitStep != nil }
+    private var isBusy: Bool {
+        if case .running = thread.gitRun { true } else { false }
+    }
 
     @ViewBuilder private var progress: some View {
-        if let step = thread.gitStep {
+        switch thread.gitRun {
+        case .idle:
+            EmptyView()
+        case .running(let step, _):
             WaitingLine(text: step.progress)
-        }
-        if let error = thread.gitError {
+        case .failed(let error):
             FailureLine(message: error)
         }
     }
@@ -79,11 +83,12 @@ private struct GitSummary: View {
     }
 
     private var details: String {
-        var parts = [git.changedFiles == 0 ? "Nothing to commit" : "\(Format.count(Int(git.changedFiles), "file")) to commit"]
-        if git.ahead > 0 { parts.append("\(git.ahead) to push") }
-        if git.behind > 0 { parts.append("\(git.behind) to pull") }
-        if !git.hasRemote { parts.append("no remote") }
-        return parts.joined(separator: " \u{00B7} ")
+        [
+            git.changedFiles == 0 ? "Nothing to commit" : "\(Format.count(Int(git.changedFiles), "file")) to commit",
+            git.ahead > 0 ? "\(git.ahead) to push" : nil,
+            git.behind > 0 ? "\(git.behind) to pull" : nil,
+            git.hasRemote ? nil : "no remote",
+        ].compactMap(\.self).joined(separator: " \u{00B7} ")
     }
 }
 

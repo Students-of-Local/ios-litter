@@ -34,7 +34,7 @@ struct PairView: View {
         Button("Paste Link", systemImage: "doc.on.clipboard", action: paste)
             .buttonStyle(.bordered)
             .controlSize(.large)
-            .disabled(store.pairing == .working)
+            .disabled(store.isPairing)
     }
 
     @ViewBuilder private var scanner: some View {
@@ -73,7 +73,7 @@ struct PairView: View {
     }
 
     private func take(_ link: String) {
-        guard store.pairing != .working, link != scanned else { return }
+        guard !store.isPairing, link != scanned else { return }
         scanned = link
         store.pair(link)
     }

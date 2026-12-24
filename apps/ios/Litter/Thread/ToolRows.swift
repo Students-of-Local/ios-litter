@@ -5,13 +5,13 @@ struct ToolGroupRow: View {
     let group: ToolGroup
 
     var body: some View {
-        if group.tools.count == 1, let only = group.tools.first {
+        if tools.count == 1, let only = tools.first {
             ToolLine(thread: thread, model: only)
         } else {
             VStack(alignment: .leading, spacing: 0) {
                 heading
-                if group.isOpen {
-                    ForEach(group.tools) { tool in
+                if isOpen {
+                    ForEach(tools) { tool in
                         ToolLine(thread: thread, model: tool)
                     }
                 }
@@ -19,11 +19,15 @@ struct ToolGroupRow: View {
         }
     }
 
+    private var tools: [ItemModel] { group.tools.compactMap { thread.item($0) } }
+
+    private var isOpen: Bool { thread.openGroups.contains(group.id) }
+
     private var heading: some View {
-        let calls = group.tools.compactMap { ToolCall($0.item) }
+        let calls = tools.compactMap { ToolCall($0.item) }
         let failures = calls.filter { $0.state == .failed }.count
         return HStack(spacing: Design.Space.small) {
-            FoldButton(title: ToolSummary.text(calls), symbol: "wrench", isOpen: group.isOpen) {
+            FoldButton(title: ToolSummary.text(calls), symbol: "wrench", isOpen: isOpen) {
                 thread.toggle(group)
             }
             if calls.contains(where: \.isRunning) {

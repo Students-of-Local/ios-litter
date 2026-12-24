@@ -54,6 +54,17 @@ enum GitStep: Equatable {
     }
 }
 
+enum GitRun: Equatable {
+    case idle
+    case running(GitStep, request: String)
+    case failed(String)
+}
+
+struct ToolGroup: Equatable {
+    let id: UInt64
+    let tools: [UInt64]
+}
+
 @MainActor
 @Observable
 final class ThreadModel {
@@ -67,8 +78,9 @@ final class ThreadModel {
     private(set) var outbound: [Outbound] = []
     private(set) var isLive = false
     private(set) var step: String?
-    private(set) var gitStep: GitStep?
-    private(set) var gitError: String?
+    private(set) var gitRun = GitRun.idle
+    private(set) var groups: [UInt64: ToolGroup] = [:]
+    private(set) var openGroups: Set<UInt64> = []
     private(set) var first: UInt64 = 0
     private(set) var goal: Goal?
     var atEnd = true
@@ -77,12 +89,8 @@ final class ThreadModel {
     @ObservationIgnored private let phone: Phone
     @ObservationIgnored private var items: [ItemModel] = []
     @ObservationIgnored private var known: [UInt64: ItemModel] = [:]
-    @ObservationIgnored private var groups: [UInt64: ToolGroup] = [:]
     @ObservationIgnored private var isLoadingOlder = false
-    @ObservationIgnored private var isStale = false
-    @ObservationIgnored private var gitRequest: String?
     @ObservationIgnored private var preparing: Task<Void, Never>?
-    @ObservationIgnored private(set) var isAwaited = true
     @ObservationIgnored var follow: (Bool) -> Void = { _ in }
 
     init(key: ThreadKey, phone: Phone, draft: Draft) {
@@ -92,8 +100,6 @@ final class ThreadModel {
     }
 
     func item(_ id: UInt64) -> ItemModel? { known[id] }
-
-    func group(_ id: UInt64) -> ToolGroup? { groups[id] }
 
     func index(of item: ItemModel) -> UInt64? {
         items.firstIndex { $0.id == item.id }.map { first + UInt64($0) }
@@ -105,13 +111,9 @@ final class ThreadModel {
         update(\.agents, shown.agents)
         if git != shown.git {
             git = shown.git
-            gitStep = nil
-            gitRequest = nil
+            if case .running = gitRun { gitRun = .idle }
         }
-        if outbound != shown.outbound {
-            outbound = shown.outbound
-            isStale = true
-        }
+        update(\.outbound, shown.outbound)
         if isLive != shown.live {
             isLive = shown.live
             isLoadingOlder = false
@@ -123,8 +125,6 @@ final class ThreadModel {
         known = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         update(\.first, first)
         isLoadingOlder = false
-        isAwaited = false
-        isStale = true
         prepareAnswers()
     }
 
@@ -143,7 +143,6 @@ final class ThreadModel {
         let model = model(for: item)
         items.insert(model, at: place)
         known[item.id] = model
-        isStale = true
     }
 
     func put(_ item: Item, at index: UInt64) {
@@ -153,20 +152,26 @@ final class ThreadModel {
             known[model.id] = nil
             items[place] = self.model(for: item)
             known[item.id] = items[place]
-            isStale = true
             return
-        }
-        if model.item.kind.shape != item.kind.shape {
-            isStale = true
         }
         model.take(item)
     }
 
     func arrange() {
-        update(\.step, currentStep())
-        guard isStale else { return }
-        isStale = false
-        update(\.rows, arrangedRows())
+        let runs = items.filter { !$0.item.kind.isBlank }.grouped { $0.item.kind.isTool && $1.item.kind.isTool }
+        let entries = runs.compactMap { entry($0) }
+        update(\.step, currentStep)
+        let older: [RowID] = first > 0 ? [.older] : []
+        update(\.groups, Dictionary(entries.compactMap { $0.group }.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last }))
+        update(\.rows, older + entries.map { $0.row } + outbound.map { RowID.outbound($0.id) })
+    }
+
+    private func entry(_ run: ArraySlice<ItemModel>) -> (row: RowID, group: ToolGroup?)? {
+        guard let start = run.first else { return nil }
+        guard start.item.kind.isTool else { return (.item(start.id), nil) }
+        let tools = run.map(\.id)
+        let group = ToolGroup(id: tools.first { groups[$0] != nil } ?? start.id, tools: tools)
+        return (.tools(group.id), group)
     }
 
     func loadOlder() {
@@ -191,8 +196,8 @@ final class ThreadModel {
     }
 
     func toggle(_ group: ToolGroup) {
-        group.isOpen.toggle()
-        hold(if: group.isOpen)
+        openGroups.formSymmetricDifference([group.id])
+        hold(if: openGroups.contains(group.id))
     }
 
     func toggleThought(_ part: Int, of model: ItemModel) {
@@ -231,23 +236,14 @@ final class ThreadModel {
     }
 
     func run(_ step: GitStep, _ action: Action) {
-        gitError = nil
-        gitStep = step
-        gitRequest = phone.act(host: key.host, action: action)
+        gitRun = .running(step, request: phone.act(host: key.host, action: action))
     }
 
-    func gitFailed(_ request: String, _ message: String) -> Bool {
-        guard request == gitRequest else { return false }
-        gitRequest = nil
-        gitStep = nil
-        gitError = message
+    @discardableResult
+    func gitEnded(_ request: String, _ next: GitRun) -> Bool {
+        guard case .running(_, request: request) = gitRun else { return false }
+        gitRun = next
         return true
-    }
-
-    func gitDone(_ request: String) {
-        guard request == gitRequest else { return }
-        gitRequest = nil
-        gitStep = nil
     }
 
     private func update<Value: Equatable>(_ path: ReferenceWritableKeyPath<ThreadModel, Value>, _ value: Value) {
@@ -268,70 +264,29 @@ final class ThreadModel {
         return ItemModel(item, thread: key)
     }
 
-    private func arrangedRows() -> [RowID] {
-        var rows: [RowID] = first > 0 ? [.older] : []
-        var run: [ItemModel] = []
-        var nextGroups: [UInt64: ToolGroup] = [:]
-        func closeRun() {
-            guard let start = run.first else { return }
-            let old = run.lazy.compactMap { self.groups[$0.id] }.first
-            let group = old ?? ToolGroup(run, id: start.id)
-            group.take(run)
-            nextGroups[group.id] = group
-            rows.append(.tools(group.id))
-            run = []
+    private var currentStep: String? {
+        guard let last = items.last else { return nil }
+        switch last.item.kind {
+        case .tool:
+            return ToolCall(last.item).flatMap { $0.isRunning ? $0.title : nil }
+        case .assistant(let blocks, let streaming, _, _):
+            guard streaming, let block = blocks.last else { return nil }
+            if case .thinking = block { return "Thinking" }
+            return "Writing"
+        case .user, .turn, .notice, .compaction, .report:
+            return nil
         }
-        for model in items {
-            switch model.item.kind.shape {
-            case .hidden:
-                continue
-            case .tool:
-                run.append(model)
-            case .plain:
-                closeRun()
-                rows.append(.item(model.id))
-            }
-        }
-        closeRun()
-        groups = nextGroups
-        return rows + outbound.map { .outbound($0.id) }
     }
-
-    private func currentStep() -> String? {
-        for model in items.reversed() {
-            switch model.item.kind {
-            case .tool:
-                guard let call = ToolCall(model.item), call.isRunning else { return nil }
-                return call.title
-            case .assistant(let blocks, let streaming, _, _):
-                guard streaming, let last = blocks.last else { return nil }
-                if case .thinking = last { return "Thinking" }
-                return "Writing"
-            case .user, .turn, .notice, .compaction, .report:
-                return nil
-            }
-        }
-        return nil
-    }
-}
-
-private enum RowShape {
-    case hidden
-    case tool
-    case plain
 }
 
 private extension ItemKind {
-    var shape: RowShape {
-        switch self {
-        case .tool:
-            return .tool
-        case .assistant(let blocks, _, let error, let files):
-            let isEmpty = error == nil && files.isEmpty && blocks.allSatisfy(\.isBlank)
-            return isEmpty ? .hidden : .plain
-        case .user, .turn, .notice, .compaction, .report:
-            return .plain
-        }
+    var isTool: Bool {
+        if case .tool = self { true } else { false }
+    }
+
+    var isBlank: Bool {
+        guard case .assistant(let blocks, _, let error, let files) = self else { return false }
+        return error == nil && files.isEmpty && blocks.allSatisfy(\.isBlank)
     }
 }
 

@@ -14,7 +14,7 @@ struct Notice: Identifiable, Equatable {
 enum Pairing: Equatable {
     case idle
     case offered(Offer, link: String)
-    case working
+    case working(isFirst: Bool)
     case failed(String)
 }
 
@@ -37,13 +37,18 @@ struct AskFailure: LocalizedError {
     var errorDescription: String? { message }
 }
 
+private enum Request {
+    case asked(CheckedContinuation<Answer, any Error>)
+    case left
+    case fork
+}
+
 @MainActor
 @Observable
 final class Store {
     private(set) var hosts: [HostView]?
     private(set) var sections: [InboxSection] = []
     private(set) var catalogs: [String: Catalog] = [:]
-    private(set) var open: ThreadKey?
     private(set) var thread: ThreadModel?
     private(set) var notices: [Notice] = []
     private(set) var pairing = Pairing.idle
@@ -51,22 +56,19 @@ final class Store {
     var sheet: Sheet?
     var searching = false
 
-    let drafts: Drafts
-    let newThread: NewThreadModel
-    let notifier: Notifier
+    let notifier = Notifier()
 
-    private var isPairingFirst = false
-
+    @ObservationIgnored private(set) lazy var drafts = Drafts(folder: folders.drafts) { [weak self] in self?.post(.error, $0) }
+    @ObservationIgnored private(set) lazy var newThread = NewThreadModel(draft: drafts.newThread())
     @ObservationIgnored let phone: Phone
-    @ObservationIgnored private var pump: FramePump?
+    @ObservationIgnored private let folders: Folders
     @ObservationIgnored private var network: NetworkWatch?
     @ObservationIgnored private var active = true
     @ObservationIgnored private var background = UIBackgroundTaskIdentifier.invalid
-    @ObservationIgnored private var questions: [String: CheckedContinuation<Answer, any Error>] = [:]
-    @ObservationIgnored private var abandoned: Set<String> = []
-    @ObservationIgnored private var forks: Set<String> = []
+    @ObservationIgnored private var requests: [String: Request] = [:]
 
     init(folders: Folders, identity: Data) throws {
+        self.folders = folders
         let bell = Bell()
         let device = Device(name: UIDevice.current.name, platform: .ios)
         phone = try Phone(
@@ -75,23 +77,17 @@ final class Store {
             device: device,
             waker: bell
         )
-        let mailbox = Mailbox()
-        let complain: (String) -> Void = { mailbox.deliver($0) }
-        drafts = Drafts(folder: folders.drafts, complain: complain)
-        newThread = NewThreadModel(draft: drafts.newThread())
-        notifier = Notifier()
-        mailbox.open { [weak self] text in self?.post(.error, text) }
-        notifier.complain = complain
+        notifier.complain = { [weak self] in self?.post(.error, $0) }
         notifier.show = { [weak self] key in
             self?.sheet = nil
             self?.show(key)
         }
         notifier.listen()
-        pump = FramePump { [weak self] in self?.drain() }
         network = NetworkWatch { [weak self] in self?.phone.networkChanged() }
         Task { [weak self] in
             for await _ in bell.rings {
-                self?.woke()
+                self?.drain()
+                try? await Task.sleep(for: .milliseconds(16))
             }
         }
         #if DEBUG
@@ -101,12 +97,14 @@ final class Store {
         #endif
     }
 
-    private func woke() {
-        if active, hosts != nil, thread?.isAwaited != true {
-            pump?.request()
-        } else {
-            drain()
-        }
+    var open: ThreadKey? { thread?.key }
+
+    var isPairing: Bool {
+        if case .working = pairing { true } else { false }
+    }
+
+    var needsPairing: Bool {
+        hosts?.isEmpty ?? false || pairing == .working(isFirst: true)
     }
 
     private func drain() {
@@ -147,12 +145,14 @@ final class Store {
         case .started(let request, let host, let thread):
             started(request, ThreadKey(host: host, thread: thread))
         case .done(let request):
-            thread?.gitDone(request)
+            requests[request] = nil
+            thread?.gitEnded(request, .idle)
         case .unsent(let request, let message, let prompt):
             unsent(request, message, prompt)
         case .answer(let request, let answer):
-            questions.removeValue(forKey: request)?.resume(returning: answer)
-            abandoned.remove(request)
+            if case .asked(let question) = requests.removeValue(forKey: request) {
+                question.resume(returning: answer)
+            }
         case .failed(let request, let message):
             failed(request, message)
         case .alert(let host, let thread, let kind, let title, let body):
@@ -175,9 +175,6 @@ final class Store {
         if isFirst {
             showPairing()
         }
-        if pairing != .working {
-            isPairingFirst = false
-        }
         if let open, !hosts.contains(where: { $0.id == open.host }) {
             show(nil)
         }
@@ -185,7 +182,6 @@ final class Store {
 
     private func paired() {
         pairing = .idle
-        isPairingFirst = false
         pairedCount += 1
         if sheet == .pair {
             sheet = nil
@@ -196,12 +192,11 @@ final class Store {
     }
 
     private func started(_ request: String, _ key: ThreadKey) {
-        if newThread.finish(request) {
-            if sheet == .newThread {
-                sheet = nil
-                show(key)
-            }
-        } else if forks.remove(request) != nil {
+        let isFork = requests.removeValue(forKey: request) != nil
+        if newThread.finish(request), sheet == .newThread {
+            sheet = nil
+            show(key)
+        } else if isFork {
             show(key)
         }
     }
@@ -214,13 +209,15 @@ final class Store {
     }
 
     private func failed(_ request: String, _ message: String) {
-        if let question = questions.removeValue(forKey: request) {
+        switch requests.removeValue(forKey: request) {
+        case .asked(let question):
             question.resume(throwing: AskFailure(message: message))
-        } else if abandoned.remove(request) != nil {
-            return
-        } else if thread?.gitFailed(request, message) != true {
-            forks.remove(request)
-            post(.error, message)
+        case .left:
+            break
+        case .fork, nil:
+            if thread?.gitEnded(request, .failed(message)) != true {
+                post(.error, message)
+            }
         }
     }
 
@@ -238,8 +235,7 @@ final class Store {
     }
 
     func pair(_ link: String) {
-        isPairingFirst = isPairingFirst || hosts?.isEmpty ?? true
-        pairing = .working
+        pairing = .working(isFirst: hosts == nil || needsPairing)
         phone.pair(link: link)
     }
 
@@ -259,37 +255,23 @@ final class Store {
         }
     }
 
-    var needsPairing: Bool {
-        isPairingFirst || hosts?.isEmpty ?? false
-    }
-
     func leavePairing() {
-        if pairing != .working {
+        if !isPairing {
             pairing = .idle
         }
     }
 
     func show(_ key: ThreadKey?, seek: Seek? = nil) {
-        guard key != open else {
-            if let key, let seek { reach(key, seek) }
-            return
+        if key != open {
+            thread?.sheet = nil
+            thread = key.map { ThreadModel(key: $0, phone: phone, draft: drafts.draft(for: $0)) }
         }
-        thread?.sheet = nil
-        open = key
-        if let key {
-            thread = ThreadModel(key: key, phone: phone, draft: drafts.draft(for: key))
-            if let seek {
-                reach(key, seek)
-            } else {
-                phone.open(host: key.host, thread: key.thread)
-            }
+        guard let key else { return phone.close() }
+        if let seek {
+            phone.openAt(host: key.host, thread: key.thread, snippet: seek.snippet, query: seek.query)
         } else {
-            phone.close()
+            phone.open(host: key.host, thread: key.thread)
         }
-    }
-
-    private func reach(_ key: ThreadKey, _ seek: Seek) {
-        phone.openAt(host: key.host, thread: key.thread, snippet: seek.snippet, query: seek.query)
     }
 
     func composeNew() {
@@ -306,13 +288,13 @@ final class Store {
     }
 
     func stopRun() {
-        if open != nil, let thread, thread.info?.busy == true {
-            thread.stop()
+        if thread?.info?.busy == true {
+            thread?.stop()
         }
     }
 
     func fork(_ key: ThreadKey) {
-        forks.insert(phone.act(host: key.host, action: .fork(thread: key.thread)))
+        requests[phone.act(host: key.host, action: .fork(thread: key.thread))] = .fork
     }
 
     func ask(_ host: String, _ query: Query) async throws -> Answer {
@@ -320,10 +302,10 @@ final class Store {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (question: CheckedContinuation<Answer, any Error>) in
                 if Task.isCancelled {
-                    abandoned.insert(request)
+                    requests[request] = .left
                     question.resume(throwing: CancellationError())
                 } else {
-                    questions[request] = question
+                    requests[request] = .asked(question)
                 }
             }
         } onCancel: {
@@ -332,8 +314,8 @@ final class Store {
     }
 
     private func abandon(_ request: String) {
-        guard let question = questions.removeValue(forKey: request) else { return }
-        abandoned.insert(request)
+        guard case .asked(let question) = requests[request] else { return }
+        requests[request] = .left
         question.resume(throwing: CancellationError())
     }
 
@@ -373,25 +355,5 @@ final class Store {
         guard background != .invalid else { return }
         UIApplication.shared.endBackgroundTask(background)
         background = .invalid
-    }
-}
-
-@MainActor
-private final class Mailbox {
-    private var waiting: [String] = []
-    private var receive: ((String) -> Void)?
-
-    func open(_ receive: @escaping (String) -> Void) {
-        self.receive = receive
-        waiting.forEach(receive)
-        waiting = []
-    }
-
-    func deliver(_ text: String) {
-        if let receive {
-            receive(text)
-        } else {
-            waiting.append(text)
-        }
     }
 }

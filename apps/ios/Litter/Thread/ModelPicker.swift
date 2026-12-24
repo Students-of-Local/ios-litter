@@ -37,10 +37,7 @@ struct ModelPicker: View {
         }
     }
 
-    private var providers: [String] {
-        var seen: Set<String> = []
-        return matches.map(\.provider).filter { seen.insert($0).inserted }
-    }
+    private var providers: [String] { matches.map(\.provider).uniqued(by: \.self) }
 
     @ViewBuilder private func section(_ title: String, _ models: [Model]) -> some View {
         if !models.isEmpty {

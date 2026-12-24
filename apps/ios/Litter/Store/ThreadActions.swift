@@ -3,24 +3,28 @@ import Foundation
 struct ThreadSubject: Equatable {
     let key: ThreadKey
     let title: String
-    var isPinned = false
-    var isSettled = false
-    var isSnoozed = false
-    var isUnread = false
+    let shelf: Shelf?
+    let isUnread: Bool
 
     init(_ row: InboxRow) {
         key = row.key
         title = row.row.title.orUntitled
-        isPinned = row.row.shelf == .pinned
-        isSettled = row.row.shelf == .settled
-        isSnoozed = row.row.shelf == .snoozed
+        shelf = row.row.shelf
         isUnread = row.row.unread
     }
 
     init(key: ThreadKey, title: String) {
         self.key = key
         self.title = title.orUntitled
+        shelf = nil
+        isUnread = false
     }
+
+    var isPinned: Bool { shelf == .pinned }
+
+    var isSettled: Bool { shelf == .settled }
+
+    var isSnoozed: Bool { shelf == .snoozed }
 }
 
 struct SnoozeChoice: Identifiable {
@@ -30,20 +34,18 @@ struct SnoozeChoice: Identifiable {
     var id: String { title }
 
     static func choices(now: Date = .now, calendar: Calendar = .current) -> [SnoozeChoice] {
-        var choices = [
+        let midnight = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now))
+        func morning(_ title: String, _ time: DateComponents) -> SnoozeChoice? {
+            midnight
+                .flatMap { calendar.nextDate(after: $0, matching: time, matchingPolicy: .nextTime) }
+                .map { SnoozeChoice(title: title, until: $0) }
+        }
+        return [
             SnoozeChoice(title: "In 1 hour", until: now.addingTimeInterval(3_600)),
             SnoozeChoice(title: "In 3 hours", until: now.addingTimeInterval(3 * 3_600)),
-        ]
-        guard let midnight = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now)) else { return choices }
-        let morning = DateComponents(hour: 9, minute: 0)
-        if let tomorrow = calendar.nextDate(after: midnight, matching: morning, matchingPolicy: .nextTime) {
-            choices.append(SnoozeChoice(title: "Tomorrow morning", until: tomorrow))
-        }
-        let monday = DateComponents(hour: 9, minute: 0, weekday: 2)
-        if let nextWeek = calendar.nextDate(after: midnight, matching: monday, matchingPolicy: .nextTime) {
-            choices.append(SnoozeChoice(title: "Monday morning", until: nextWeek))
-        }
-        return choices
+            morning("Tomorrow morning", DateComponents(hour: 9, minute: 0)),
+            morning("Monday morning", DateComponents(hour: 9, minute: 0, weekday: 2)),
+        ].compactMap(\.self)
     }
 }
 
@@ -57,12 +59,8 @@ extension Store {
     }
 
     func subject(for thread: ThreadModel) -> ThreadSubject {
-        for section in sections {
-            if let row = section.rows.first(where: { $0.key == thread.key }) {
-                return ThreadSubject(row)
-            }
-        }
-        return ThreadSubject(key: thread.key, title: thread.info?.title ?? "")
+        sections.lazy.flatMap(\.rows).first { $0.key == thread.key }.map { ThreadSubject($0) }
+            ?? ThreadSubject(key: thread.key, title: thread.info?.title ?? "")
     }
 
     func rename(_ key: ThreadKey, to title: String) {

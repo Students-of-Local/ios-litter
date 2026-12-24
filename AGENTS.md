@@ -5,14 +5,15 @@ The iPhone and iPad app of [Local Studio](https://github.com/Students-of-Local/l
 ## Architecture
 
 - `kit/`: a Rust library that only re-exports `local-studio-remote`, a crate of the local-studio repo that holds the wire types, the encrypted link and the phone's engine: pairing, choosing a route, reconnecting, the disk cache, the outbox, merging what streams in. A change to any of that lands in local-studio (`remote/`, rows in `spec/remote.md`), then the kit's lockfile moves here.
-- `apps/ios/`: SwiftUI, iOS 26. `project.yml` is the project (XcodeGen); `Litter.xcodeproj` and `Generated/` are build output.
+- `apps/ios/`: Swift 6, iOS 26. `project.yml` is the project (XcodeGen); `Litter.xcodeproj` and `Generated/` are build output.
+- Views are SwiftUI. Moving between them is UIKit: `UINavigationController` on iPhone, `UISplitViewController` on iPad, both drawn from `store.thread` in `App/ThreadsView.swift`. A sheet is SwiftUI, with its own `NavigationStack`.
 - The app draws `Change`s and calls `Phone` methods. It never parses the wire, never retries, never merges, never sorts the inbox. Logic the Android app needs too goes into `local-studio-remote`.
 - `services/`: the older `kittylitter` command line wrapper, push proxy, sign-up page and website. The app uses none of them.
 
 ## Rules
 
 - A behavior both apps have looks and reads the same on both, each with its platform's own controls.
-- What the app shows is a value. A `Change` turns one value into the next in a pure function; only `Store` and `ThreadModel` touch the phone and iOS. No flag that another callback has to clear.
+- What the app shows is a value. A `Change` turns one value into the next in a pure function; only `Store` and `ThreadModel` touch the phone and iOS. No flag that another callback has to clear. `TranscriptList` is the exception: it follows the scroll view.
 - A streamed token redraws one row. Lists are lazy and keyed by item id. No Markdown parsing on the main thread for items that did not change.
 - The device key lives in the Keychain and never leaves the device. No analytics, no third party hears about a pairing or a thread.
 - Nothing claims notifications while the app is closed: there is no push service.

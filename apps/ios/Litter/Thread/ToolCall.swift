@@ -63,16 +63,15 @@ extension PictureRequest {
 
 enum ToolSummary {
     static func text(_ calls: [ToolCall]) -> String {
-        var order: [ToolKind] = []
-        var counts: [ToolKind: Int] = [:]
-        var files: Set<String> = []
-        for call in calls {
-            if counts[call.kind] == nil { order.append(call.kind) }
-            if call.kind == .edit, let path = call.file?.path, !files.insert(path).inserted { continue }
-            counts[call.kind, default: 0] += 1
-        }
-        let text = order.map { $0.phrase(counts[$0] ?? 0) }.joined(separator: ", ")
+        let text = calls.map(\.kind).uniqued(by: \.self).map { kind in
+            kind.phrase(count(calls.filter { $0.kind == kind }, of: kind))
+        }.joined(separator: ", ")
         return text.prefix(1).uppercased() + text.dropFirst()
+    }
+
+    private static func count(_ calls: [ToolCall], of kind: ToolKind) -> Int {
+        let files = kind == .edit ? calls.compactMap { $0.file?.path } : []
+        return calls.count - files.count + Set(files).count
     }
 }
 
