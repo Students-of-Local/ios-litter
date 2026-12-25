@@ -8,6 +8,7 @@ python3 "$here/stub.py" $port > "$root/out/stub.log" 2>&1 &
 stub=$!
 serving=
 trap 'kill $stub $serving 2>/dev/null || true' EXIT
+xcrun simctl bootstatus "$device" -b > "$root/out/boot.log"
 
 serve() {
   bash "$here/host.sh" "$root" $port "$host" --project "$root/demo" "$@" >> "$root/out/host.log" 2>&1 &

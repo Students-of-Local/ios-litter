@@ -17,6 +17,11 @@ concurrency:
 
 jobs:
   ios:
+    name: ios (${{ matrix.device }})
+    strategy:
+      fail-fast: false
+      matrix:
+        device: [iPhone, iPad]
     runs-on: macos-26
     timeout-minutes: 90
     steps:
@@ -42,11 +47,15 @@ jobs:
             -derivedDataPath build ARCHS=arm64 CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= SWIFT_TREAT_WARNINGS_AS_ERRORS=YES \
             build-for-testing | tee build.log | grep -E 'error:|warning:|BUILD|TEST BUILD' || true
           grep -q 'TEST BUILD SUCCEEDED' build.log
-      - name: Pair screen on a simulator
+      - name: Simulator
+        run: |
+          device=$(xcrun simctl list devices available | grep -m1 -E '${{ matrix.device }} (1[0-9]|Pro)' | grep -oE '[0-9A-F-]{36}')
+          echo "DEVICE=$device" >> "$GITHUB_ENV"
+      - name: Pair screen
+        if: matrix.device == 'iPhone'
         run: |
           cd apps/ios
-          device=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone 1[0-9][^(]*\([0-9A-F-]{36}\)' | grep -oE '[0-9A-F-]{36}')
-          xcodebuild -project Litter.xcodeproj -scheme Litter -destination "id=$device" -derivedDataPath build \
+          xcodebuild -project Litter.xcodeproj -scheme Litter -destination "id=$DEVICE" -derivedDataPath build \
             -resultBundlePath build/ui.xcresult -only-testing:LitterUITests/PairScreenTests test-without-building
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: host
@@ -57,20 +66,13 @@ jobs:
         if: steps.host.outputs.cache-hit != 'true'
         run: bash tools/flow/get-host.sh "$HOME/host"
       - name: Pair, send, the computer goes and comes back
-        run: |
-          device=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone 1[0-9][^(]*\([0-9A-F-]{36}\)' | grep -oE '[0-9A-F-]{36}')
-          bash tools/flow/ios.sh "$RUNNER_TEMP/run" ~/host/local-studio-host ~/host/engine/eukhe "$device"
-      - name: The same on an iPad
-        run: |
-          device=$(xcrun simctl list devices available | grep -m1 'iPad Pro' | grep -oE '[0-9A-F-]{36}')
-          bash tools/flow/ios.sh "$RUNNER_TEMP/pad" ~/host/local-studio-host ~/host/engine/eukhe "$device"
+        run: bash tools/flow/ios.sh "$RUNNER_TEMP/run" ~/host/local-studio-host ~/host/engine/eukhe "$DEVICE"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: ios
+          name: ${{ matrix.device }}
           path: |
             apps/ios/build.log
             apps/ios/build/ui.xcresult
             ${{ runner.temp }}/run/out
-            ${{ runner.temp }}/pad/out
           if-no-files-found: ignore
