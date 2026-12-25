@@ -99,7 +99,7 @@ final class TranscriptList: UICollectionView {
 
     private func pin() {
         if abs(contentOffset.y - endOffset) > 0.5 {
-            contentOffset.y = endOffset
+            setContentOffset(CGPoint(x: contentOffset.x, y: endOffset), animated: false)
         }
     }
 }
