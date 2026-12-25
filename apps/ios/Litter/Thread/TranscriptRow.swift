@@ -35,7 +35,7 @@ private struct OlderRow: View {
     let thread: ThreadModel
 
     var body: some View {
-        WaitingLine(text: thread.isLive ? "Loading older messages\u{2026}" : "Older messages load once connected.")
+        WaitingLine(text: thread.older == .offline ? "Older messages load once connected." : "Loading older messages\u{2026}")
             .task(id: Moment(first: thread.first, isLive: thread.isLive)) { thread.loadOlder() }
     }
 

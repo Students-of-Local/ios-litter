@@ -55,7 +55,7 @@ final class TranscriptController: NSObject, UICollectionViewDelegate {
 
     func show(_ rows: [RowID]) {
         guard rows != shown else { return }
-        let anchor = list.follows ? nil : list.anchor(skippingFirst: shown.first == .older)
+        let anchor = list.reading.follows ? nil : list.anchor(skippingFirst: shown.first == .older)
         let anchored = anchor.flatMap { source.itemIdentifier(for: $0.index) }
         shown = rows
         var snapshot = NSDiffableDataSourceSnapshot<Int, RowID>()
@@ -64,7 +64,7 @@ final class TranscriptController: NSObject, UICollectionViewDelegate {
         source.apply(snapshot, animatingDifferences: false)
         if let anchor, let anchored, let index = source.indexPath(for: anchored) {
             list.restore(TranscriptList.Anchor(index: index, distance: anchor.distance))
-        } else if list.follows, !list.bounds.isEmpty {
+        } else if list.reading.follows, !list.bounds.isEmpty {
             list.layOutAtEnd()
         }
     }
@@ -81,7 +81,7 @@ final class TranscriptController: NSObject, UICollectionViewDelegate {
         willDisplay cell: UICollectionViewCell,
         forItemAt indexPath: IndexPath
     ) {
-        if !list.follows, indexPath.item < Self.rowsFromTop {
+        if !list.reading.follows, indexPath.item < Self.rowsFromTop {
             thread.loadOlder()
         }
     }
@@ -91,21 +91,21 @@ final class TranscriptController: NSObject, UICollectionViewDelegate {
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        list.scrolled()
+        list.take(.scrolled(list.extent))
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         if !decelerate {
-            list.settleAfterScroll()
+            list.take(.rested)
         }
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
-        list.settleAfterScroll()
+        list.take(.rested)
     }
 
     func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
-        list.settleAfterScroll()
+        list.take(.rested)
     }
 
     func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {

@@ -30,19 +30,9 @@ enum MarkdownParser {
             return [.plain(text)]
         }
         let runs = parsed.runs.map { run in
-            Run(
-                text: fragment(AttributedString(parsed[run.range]), inline: run[Inline.self]),
-                components: run[Intent.self]?.components ?? []
-            )
+            Run(range: run.range, breakText: run[Inline.self]?.breakText, components: run[Intent.self]?.components ?? [])
         }
-        return blocks(runs.grouped { $0.leaf == $1.leaf }.map(Leaf.init))
-    }
-
-    private static func fragment(_ source: AttributedString, inline: InlinePresentationIntent?) -> AttributedString {
-        guard let inline else { return source }
-        if inline.contains(.lineBreak) { return AttributedString("\n") }
-        if inline.contains(.softBreak) { return AttributedString(" ") }
-        return source
+        return blocks(runs.grouped { $0.leaf == $1.leaf }.map { Leaf(source: parsed, runs: $0) })
     }
 
     private static func blocks(_ leaves: [Leaf]) -> [MarkdownBlock] {
@@ -52,9 +42,8 @@ enum MarkdownParser {
         )
         return leaves.indices.map { index in
             let leaf = leaves[index]
-            let isFirstInItem = leaf.item.map { marked[$0] == index } ?? false
             return MarkdownBlock(
-                kind: leaf.kind(isMarked: isFirstInItem),
+                kind: leaf.kind(isMarked: leaf.item.map { marked[$0] == index } ?? false),
                 isTight: index > 0 && leaf.isListed && leaves[index - 1].isListed
             )
         }
@@ -62,80 +51,120 @@ enum MarkdownParser {
 }
 
 private struct Run {
-    let text: AttributedString
+    let range: Range<AttributedString.Index>
+    let breakText: String?
     let components: [PresentationIntent.IntentType]
+    let block: Int
+    let leaf: Int
 
-    var leaf: Int { (components.first(where: \.isTable) ?? components.first)?.identity ?? -1 }
-
-    var row: Int {
-        components.compactMap { component -> Int? in
-            if case .tableRow(let row) = component.kind { row } else { nil }
-        }.last ?? 0
+    init(range: Range<AttributedString.Index>, breakText: String?, components: [PresentationIntent.IntentType]) {
+        self.range = range
+        self.breakText = breakText
+        self.components = components
+        block = components.first?.identity ?? -1
+        leaf = (components.first?.isCell ?? false ? components.first(where: \.isTable)?.identity : nil) ?? block
     }
 
-    var column: Int {
-        components.compactMap { component -> Int? in
-            if case .tableCell(let column) = component.kind { column } else { nil }
-        }.last ?? 0
+    var row: Int {
+        guard components.count > 1, case .tableRow(let row) = components[1].kind else { return 0 }
+        return row
+    }
+
+    var column: Int? {
+        guard case .tableCell(let column) = components.first?.kind else { return nil }
+        return column
     }
 }
 
 private struct Leaf {
+    enum Shape {
+        case paragraph
+        case heading(Int)
+        case code(String?)
+        case rule
+        case table
+    }
+
+    let source: AttributedString
     let runs: ArraySlice<Run>
+    let shape: Shape
+    let depth: Int
+    let item: Int?
 
-    private var components: [PresentationIntent.IntentType] { runs.first?.components ?? [] }
-
-    private var text: AttributedString { runs.map(\.text).joined() }
-
-    private var depth: Int { components.filter(\.isList).count }
-
-    private var isParagraph: Bool {
-        guard !components.contains(where: \.isTable), let leaf = components.first else { return false }
-        switch leaf.kind {
-        case .header, .codeBlock, .thematicBreak: return false
-        default: return true
+    init(source: AttributedString, runs: ArraySlice<Run>) {
+        self.source = source
+        self.runs = runs
+        let components = runs[runs.startIndex].components
+        shape = Self.shape(components)
+        guard case .paragraph = shape else {
+            (depth, item) = (0, nil)
+            return
         }
+        depth = components.count(where: \.isList)
+        item = components.count > 2 && components[1].isItem ? components[1].identity : nil
     }
 
-    var isListed: Bool { isParagraph && depth > 0 }
-
-    var item: Int? {
-        guard isParagraph, components.count > 2, case .listItem = components[1].kind else { return nil }
-        return components[1].identity
-    }
+    var isListed: Bool { depth > 0 }
 
     func kind(isMarked: Bool) -> MarkdownBlock.Kind {
-        if components.contains(where: \.isTable) { return .table(rows) }
-        switch components.first?.kind {
-        case .header(let level):
-            return .heading(level, text)
-        case .codeBlock(let language):
-            return .code(language: language, text: String(String(text.characters).reversed().drop { $0 == "\n" }.reversed()))
-        case .thematicBreak:
-            return .rule
-        default:
-            return .paragraph(
-                text,
-                depth: depth,
-                marker: isMarked ? marker : nil,
-                quote: components.filter(\.isQuote).count
-            )
+        switch shape {
+        case .paragraph: .paragraph(text(runs), depth: depth, marker: isMarked ? marker : nil, quote: quote)
+        case .heading(let level): .heading(level, text(runs))
+        case .code(let language): .code(language: language, text: code)
+        case .rule: .rule
+        case .table: .table(rows)
         }
     }
 
+    private static func shape(_ components: [PresentationIntent.IntentType]) -> Shape {
+        switch components.first?.kind {
+        case .header(let level): .heading(level)
+        case .codeBlock(let language): .code(language)
+        case .thematicBreak: .rule
+        case .tableCell: .table
+        default: .paragraph
+        }
+    }
+
+    private var components: [PresentationIntent.IntentType] { runs[runs.startIndex].components }
+
+    private var quote: Int { components.count(where: \.isQuote) }
+
     private var marker: String? {
-        guard components.count > 2, case .listItem(let ordinal) = components[1].kind else { return nil }
+        guard case .listItem(let ordinal) = components[1].kind else { return nil }
         if case .orderedList = components[2].kind { return "\(ordinal)." }
         return depth.isMultiple(of: 2) ? "\u{25E6}" : "\u{2022}"
     }
 
+    private var code: String {
+        let text = String(source.characters[Self.range(runs)])
+        return text.lastIndex { $0 != "\n" }.map { String(text[...$0]) } ?? ""
+    }
+
     private var rows: [[AttributedString]] {
-        let rows = Dictionary(grouping: runs, by: \.row)
-        return (0...(rows.keys.max() ?? 0)).map { row in
-            let columns = Dictionary(grouping: rows[row] ?? [], by: \.column)
-            return (0..<(columns.keys.max() ?? -1) + 1).map { (columns[$0] ?? []).map(\.text).joined() }
+        runs.grouped { $0.block == $1.block }.reduce(into: []) { rows, cell in
+            let (row, column) = (cell[cell.startIndex].row, cell[cell.startIndex].column ?? 0)
+            rows.append(contentsOf: repeatElement([], count: max(0, row + 1 - rows.count)))
+            rows[row].append(contentsOf: repeatElement(AttributedString(), count: max(0, column - rows[row].count)))
+            rows[row].append(text(cell))
         }
     }
+
+    private func text(_ runs: ArraySlice<Run>) -> AttributedString {
+        guard runs.contains(where: { $0.breakText != nil }) else { return AttributedString(source[Self.range(runs)]) }
+        let pieces = runs.grouped { $0.breakText == nil && $1.breakText == nil }.map { piece in
+            piece[piece.startIndex].breakText.map { AttributedString($0) } ?? AttributedString(source[Self.range(piece)])
+        }
+        return pieces.dropFirst().reduce(into: pieces[0]) { $0 += $1 }
+    }
+
+    private static func range(_ runs: ArraySlice<Run>) -> Range<AttributedString.Index> {
+        runs[runs.startIndex].range.lowerBound..<runs[runs.endIndex - 1].range.upperBound
+    }
+}
+
+private extension InlinePresentationIntent {
+    var breakText: String? { contains(.lineBreak) ? "\n" : contains(.softBreak) ? " " : nil }
 }
 
 private extension PresentationIntent.IntentType {
@@ -147,16 +176,18 @@ private extension PresentationIntent.IntentType {
         if case .blockQuote = kind { true } else { false }
     }
 
+    var isCell: Bool {
+        if case .tableCell = kind { true } else { false }
+    }
+
+    var isItem: Bool {
+        if case .listItem = kind { true } else { false }
+    }
+
     var isList: Bool {
         switch kind {
         case .orderedList, .unorderedList: true
         default: false
         }
-    }
-}
-
-private extension [AttributedString] {
-    func joined() -> AttributedString {
-        reduce(into: AttributedString()) { $0 += $1 }
     }
 }

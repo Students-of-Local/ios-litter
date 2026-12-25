@@ -6,17 +6,16 @@ final class TranscriptList: UICollectionView {
         let distance: CGFloat
     }
 
-    private(set) var follows = true
+    private(set) var reading = Reading() {
+        didSet {
+            if reading.atEnd != oldValue.atEnd {
+                atEndChanged(reading.atEnd)
+            }
+        }
+    }
     var atEndChanged: (Bool) -> Void = { _ in }
-    private var saidAtEnd = true
-    private var measured = Measure()
 
     private static let endSlack: CGFloat = 32
-
-    private struct Measure: Equatable {
-        var content: CGFloat = 0
-        var visible: CGFloat = 0
-    }
 
     init() {
         let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(96))
@@ -34,12 +33,15 @@ final class TranscriptList: UICollectionView {
         nil
     }
 
+    func take(_ event: Reading.Event) {
+        reading = reading.after(event, isNearEnd: endOffset - contentOffset.y < Self.endSlack)
+    }
+
     func follow(_ on: Bool) {
-        follows = on
+        take(.asked(toFollow: on))
         if on {
             pin()
         }
-        say(on || isAtEnd)
     }
 
     func anchor(skippingFirst: Bool) -> Anchor? {
@@ -65,22 +67,6 @@ final class TranscriptList: UICollectionView {
         restore(Anchor(index: index, distance: adjustedContentInset.top))
     }
 
-    func settleAfterScroll() {
-        if isAtEnd {
-            follows = true
-        }
-        say(isAtEnd)
-    }
-
-    func scrolled() {
-        if follows, current == measured, !isAtEnd {
-            follows = false
-        }
-        if !follows {
-            say(isAtEnd)
-        }
-    }
-
     func layOutAtEnd() {
         for _ in 0..<4 {
             let before = contentOffset.y
@@ -91,21 +77,18 @@ final class TranscriptList: UICollectionView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let now = current
-        guard now != measured else { return }
-        let shrank = now.content < measured.content
-        measured = now
-        if !follows, shrank, !isTracking, !isDecelerating, isAtEnd {
-            follows = true
-        }
-        if follows {
+        guard extent != reading.extent else { return }
+        take(.laidOut(extent, isMoving: isTracking || isDecelerating))
+        if reading.follows {
             pin()
         }
-        say(follows || isAtEnd)
     }
 
-    private var current: Measure {
-        Measure(content: contentSize.height, visible: bounds.height - adjustedContentInset.top - adjustedContentInset.bottom)
+    var extent: Reading.Extent {
+        Reading.Extent(
+            content: contentSize.height,
+            visible: bounds.height - adjustedContentInset.top - adjustedContentInset.bottom
+        )
     }
 
     private var startOffset: CGFloat { -adjustedContentInset.top }
@@ -114,17 +97,9 @@ final class TranscriptList: UICollectionView {
         max(startOffset, contentSize.height - bounds.height + adjustedContentInset.bottom)
     }
 
-    private var isAtEnd: Bool { endOffset - contentOffset.y < Self.endSlack }
-
     private func pin() {
         if abs(contentOffset.y - endOffset) > 0.5 {
             contentOffset.y = endOffset
         }
-    }
-
-    private func say(_ atEnd: Bool) {
-        guard atEnd != saidAtEnd else { return }
-        saidAtEnd = atEnd
-        atEndChanged(atEnd)
     }
 }

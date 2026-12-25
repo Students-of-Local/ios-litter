@@ -60,6 +60,17 @@ enum GitRun: Equatable {
     case failed(String)
 }
 
+enum Older: Equatable {
+    case complete
+    case offline
+    case ready
+    case asked
+
+    init(first: UInt64, isLive: Bool) {
+        self = first == 0 ? .complete : isLive ? .ready : .offline
+    }
+}
+
 struct ToolGroup: Equatable {
     let id: UInt64
     let tools: [UInt64]
@@ -82,6 +93,7 @@ final class ThreadModel {
     private(set) var groups: [UInt64: ToolGroup] = [:]
     private(set) var openGroups: Set<UInt64> = []
     private(set) var first: UInt64 = 0
+    private(set) var older = Older.complete
     private(set) var goal: Goal?
     var atEnd = true
     var sheet: ThreadSheet?
@@ -89,7 +101,6 @@ final class ThreadModel {
     @ObservationIgnored private let phone: Phone
     @ObservationIgnored private var items: [ItemModel] = []
     @ObservationIgnored private var known: [UInt64: ItemModel] = [:]
-    @ObservationIgnored private var isLoadingOlder = false
     @ObservationIgnored private var preparing: Task<Void, Never>?
     @ObservationIgnored var follow: (Bool) -> Void = { _ in }
 
@@ -116,7 +127,7 @@ final class ThreadModel {
         update(\.outbound, shown.outbound)
         if isLive != shown.live {
             isLive = shown.live
-            isLoadingOlder = false
+            update(\.older, Older(first: first, isLive: isLive))
         }
     }
 
@@ -124,7 +135,7 @@ final class ThreadModel {
         items = next.map { model(for: $0) }
         known = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         update(\.first, first)
-        isLoadingOlder = false
+        update(\.older, Older(first: first, isLive: isLive))
         prepareAnswers()
     }
 
@@ -161,9 +172,8 @@ final class ThreadModel {
         let runs = items.filter { !$0.item.kind.isBlank }.grouped { $0.item.kind.isTool && $1.item.kind.isTool }
         let entries = runs.compactMap { entry($0) }
         update(\.step, currentStep)
-        let older: [RowID] = first > 0 ? [.older] : []
         update(\.groups, Dictionary(entries.compactMap { $0.group }.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last }))
-        update(\.rows, older + entries.map { $0.row } + outbound.map { RowID.outbound($0.id) })
+        update(\.rows, (older == .complete ? [] : [.older]) + entries.map { $0.row } + outbound.map { RowID.outbound($0.id) })
     }
 
     private func entry(_ run: ArraySlice<ItemModel>) -> (row: RowID, group: ToolGroup?)? {
@@ -175,8 +185,8 @@ final class ThreadModel {
     }
 
     func loadOlder() {
-        guard first > 0, isLive, !isLoadingOlder else { return }
-        isLoadingOlder = true
+        guard older == .ready else { return }
+        older = .asked
         phone.loadOlder()
     }
 

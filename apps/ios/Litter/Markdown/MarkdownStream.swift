@@ -10,7 +10,13 @@ struct MarkdownStream: Sendable {
     func reading(_ text: String) -> MarkdownStream {
         let known = text.hasPrefix(settledText) ? self : MarkdownStream()
         let from = text.utf8.index(text.startIndex, offsetBy: known.settledText.utf8.count)
-        let boundary = Self.lastBoundary(in: text[from...]) ?? from
+        guard let boundary = Self.lastBoundary(in: text[from...]) else {
+            return MarkdownStream(
+                settledText: known.settledText,
+                settled: known.settled,
+                growing: MarkdownParser.parse(String(text[from...]))
+            )
+        }
         return MarkdownStream(
             settledText: String(text[..<boundary]),
             settled: known.settled + MarkdownParser.parse(String(text[from..<boundary])),
