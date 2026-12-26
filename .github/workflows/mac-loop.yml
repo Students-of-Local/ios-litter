@@ -1,0 +1,631 @@
+name: Mac loop f
+
+on:
+  push:
+    branches: [mac-loop-f]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: mac-loop-f
+  cancel-in-progress: true
+
+jobs:
+  fixes:
+    runs-on: macos-26
+    timeout-minutes: 345
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Tools
+        run: |
+          mkdir -p "$RUNNER_TEMP/tools" && cd "$RUNNER_TEMP/tools"
+          get() { curl -fsSL "$1" -o "$3"; echo "$2  $3" | shasum -a 256 -c -; }
+          get https://github.com/nushell/nushell/releases/download/0.117.0/nu-0.117.0-aarch64-apple-darwin.tar.gz 1d0e642ef3bff22113a82749a0fa24a0126f4fea0db46a5909e56e94a4b57527 nu.tar.gz
+          get https://ziglang.org/download/0.15.2/zig-aarch64-macos-0.15.2.tar.xz 3cc2bab367e185cdfb27501c4b30b1b0653c28d9f73df8dc91488e66ece5fa6b zig.tar.xz
+          get https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-darwin-aarch64.zip b5d6bc2e13caf14e57c89661e89efd073ff16165b41bfe43882616410609cd10 bun.zip
+          unzip -q -j bun.zip -d . && ./bun --version
+          tar xzf nu.tar.gz --strip-components 1; tar xJf zig.tar.xz
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"; echo "$RUNNER_TEMP/tools/zig-aarch64-macos-0.15.2" >> "$GITHUB_PATH"
+          echo "DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer" >> "$GITHUB_ENV"
+      - name: Round 1
+        id: r1
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f1
+      - name: Results 1
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f1
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 2
+        id: r2
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f2
+      - name: Results 2
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f2
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 3
+        id: r3
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f3
+      - name: Results 3
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f3
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 4
+        id: r4
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f4
+      - name: Results 4
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f4
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 5
+        id: r5
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f5
+      - name: Results 5
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f5
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 6
+        id: r6
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f6
+      - name: Results 6
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f6
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 7
+        id: r7
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f7
+      - name: Results 7
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f7
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 8
+        id: r8
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f8
+      - name: Results 8
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f8
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 9
+        id: r9
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f9
+      - name: Results 9
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f9
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 10
+        id: r10
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f10
+      - name: Results 10
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f10
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 11
+        id: r11
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f11
+      - name: Results 11
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f11
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 12
+        id: r12
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f12
+      - name: Results 12
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f12
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 13
+        id: r13
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f13
+      - name: Results 13
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f13
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 14
+        id: r14
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f14
+      - name: Results 14
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f14
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 15
+        id: r15
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f15
+      - name: Results 15
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f15
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 16
+        id: r16
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f16
+      - name: Results 16
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f16
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 17
+        id: r17
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f17
+      - name: Results 17
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f17
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 18
+        id: r18
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f18
+      - name: Results 18
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f18
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 19
+        id: r19
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f19
+      - name: Results 19
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f19
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 20
+        id: r20
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f20
+      - name: Results 20
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f20
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 21
+        id: r21
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f21
+      - name: Results 21
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f21
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 22
+        id: r22
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f22
+      - name: Results 22
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f22
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 23
+        id: r23
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f23
+      - name: Results 23
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f23
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 24
+        id: r24
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f24
+      - name: Results 24
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f24
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 25
+        id: r25
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f25
+      - name: Results 25
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f25
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 26
+        id: r26
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f26
+      - name: Results 26
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f26
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 27
+        id: r27
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f27
+      - name: Results 27
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f27
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 28
+        id: r28
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f28
+      - name: Results 28
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f28
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 29
+        id: r29
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f29
+      - name: Results 29
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f29
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 30
+        id: r30
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f30
+      - name: Results 30
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f30
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 31
+        id: r31
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f31
+      - name: Results 31
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f31
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 32
+        id: r32
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f32
+      - name: Results 32
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f32
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 33
+        id: r33
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f33
+      - name: Results 33
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f33
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 34
+        id: r34
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f34
+      - name: Results 34
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f34
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 35
+        id: r35
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f35
+      - name: Results 35
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f35
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 36
+        id: r36
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f36
+      - name: Results 36
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f36
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 37
+        id: r37
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f37
+      - name: Results 37
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f37
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 38
+        id: r38
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f38
+      - name: Results 38
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f38
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 39
+        id: r39
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f39
+      - name: Results 39
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f39
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 40
+        id: r40
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f40
+      - name: Results 40
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f40
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 41
+        id: r41
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f41
+      - name: Results 41
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f41
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 42
+        id: r42
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f42
+      - name: Results 42
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f42
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 43
+        id: r43
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f43
+      - name: Results 43
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f43
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 44
+        id: r44
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f44
+      - name: Results 44
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f44
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 45
+        id: r45
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f45
+      - name: Results 45
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f45
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 46
+        id: r46
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f46
+      - name: Results 46
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f46
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 47
+        id: r47
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f47
+      - name: Results 47
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f47
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 48
+        id: r48
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f48
+      - name: Results 48
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f48
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 49
+        id: r49
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f49
+      - name: Results 49
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f49
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Round 50
+        id: r50
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        run: bash loop/next.sh f50
+      - name: Results 50
+        if: ${{ !cancelled() && env.LOOP_DONE != '1' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: round-f50
+          path: ${{ runner.temp }}/out
+          retention-days: 3
+          if-no-files-found: ignore
