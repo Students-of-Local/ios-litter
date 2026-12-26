@@ -1109,10 +1109,10 @@ index e36d8ff3e..0cf870f86 100644
 +        .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton).accessibilityAction {})
 +}
 diff --git a/macos/Sources/Features/Root/GitActions.swift b/macos/Sources/Features/Root/GitActions.swift
-index 52f090b4e..e895f4d16 100644
+index 52f090b4e..45973219c 100644
 --- a/macos/Sources/Features/Root/GitActions.swift
 +++ b/macos/Sources/Features/Root/GitActions.swift
-@@ -74,17 +74,22 @@ enum GitPrimaryAction: Equatable {
+@@ -74,17 +74,26 @@ enum GitPrimaryAction: Equatable {
  
  struct GitActionsButton: View {
      let store: StudioStore
@@ -1131,8 +1131,12 @@ index 52f090b4e..e895f4d16 100644
 +        let action = status.map(GitPrimaryAction.resolve)
 +        let face = status.flatMap { status in
 +            action.map { SplitMenuButton.Face(title: $0.label.title, icon: .symbol($0.label.symbol), name: "Git: \($0.label.title)", help: GitPrimaryAction.hint(status)) }
++        }
++        SplitMenuButton(face: face) {
++            if let action { perform(action) }
++        } menu: {
++            status.map { menu($0) } ?? []
          }
-+        SplitMenuButton(face: face) { action.map(perform) } menu: { status.map(menu) ?? [] }
 +            .fixedSize()
 +            .padding(.leading, face == nil ? -ThreadHeaderBar.spacing : 0)
 +            .task(id: project) {
@@ -1143,12 +1147,12 @@ index 52f090b4e..e895f4d16 100644
      }
  
      private func menu(_ status: GitStatus) -> [MenuNode] {
-@@ -106,11 +111,12 @@ struct GitActionsButton: View {
+@@ -106,11 +115,12 @@ struct GitActionsButton: View {
              nodes.append(.action("Publish Repository…") { perform(.publish) })
          }
          nodes.append(.divider("refresh"))
 -        nodes.append(.action("Refresh Status") { store.core.run { $0.gitStatus(project: project) } })
-+        nodes.append(.action("Refresh Status") { project.map { project in store.core.run { $0.gitStatus(project: project) } } })
++        nodes.append(.action("Refresh Status") { if let project { store.core.run { $0.gitStatus(project: project) } } })
          return nodes
      }
  
