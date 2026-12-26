@@ -1,0 +1,1465 @@
+diff --git a/macos/Sources/App/AppDelegate.swift b/macos/Sources/App/AppDelegate.swift
+index fc87b2ca0..61d02fe44 100644
+--- a/macos/Sources/App/AppDelegate.swift
++++ b/macos/Sources/App/AppDelegate.swift
+@@ -122,6 +122,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
+         DispatchQueue.main.async { [weak self] in
+             self?.presentMainWindowIfMissing()
+         }
++        Task { await Warmup.run() }
+     }
+ 
+     private func presentMainWindowIfMissing() {
+@@ -133,6 +134,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
+         false
+     }
+ 
++    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
++        guard !hasVisibleWindows, let window = store.mainWindow else { return true }
++        window.makeKeyAndOrderFront(nil)
++        return false
++    }
++
+     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+         guard automation.isEmpty else { return .terminateNow }
+         if Self.quitShortcutPressed() {
+diff --git a/macos/Sources/App/ShellSmoke.swift b/macos/Sources/App/ShellSmoke.swift
+index 36f329034..53090f790 100644
+--- a/macos/Sources/App/ShellSmoke.swift
++++ b/macos/Sources/App/ShellSmoke.swift
+@@ -30,6 +30,7 @@ final class ShellSmoke {
+     private var vimResult: [Bool] = []
+     private var vimCursor: String?
+     private var vimRegion: FocusRegion?
++    private weak var shownComposer: NSTextView?
+ 
+     init(store: StudioStore) {
+         self.store = store
+@@ -171,7 +172,7 @@ final class ShellSmoke {
+                 guard let row = smoke.store.inbox.thread(smoke.second), row.status != .working else { return false }
+                 return smoke.store.focusedThread != smoke.second || SmokeModel.reply(smoke.store.conversation.items, after: Self.second) != nil
+             }),
+-        ] + composerSteps() + keyboardSteps() + columnSteps() + [
++        ] + composerSteps() + windowSteps() + keyboardSteps() + columnSteps() + [
+             Step(name: "pin both", act: { $0.store.inbox.setPinned([$0.thread, $0.second], true) }, done: { smoke in
+                 smoke.store.inbox.sections.pinned.count == 2
+             }),
+@@ -265,6 +266,34 @@ extension ShellSmoke {
+         ]
+     }
+ 
++    private func windowSteps() -> [Step] {
++        let unsent = "typed before closing"
++        var steps = [
++            Step(name: "text typed before the window closes", act: { smoke in
++                smoke.store.dispatch("chat.newTab")
++                smoke.store.conversation.composer(project: smoke.project).text = unsent
++            }, done: { smoke in
++                smoke.shownComposer = smoke.store.mainWindow.flatMap(Screen.composer(in:))
++                return smoke.composerShows(unsent, in: nil)
++            }),
++        ]
++        let closings: [(String, @MainActor (ShellSmoke) -> Void)] = [
++            ("⌘W on a new thread", { $0.store.dispatch("thread.close") }),
++            ("the close button", { $0.store.mainWindow?.standardWindowButton(.closeButton)?.performClick(nil) }),
++        ]
++        for (way, close) in closings {
++            steps.append(Step(name: "\(way) puts the window away", act: close, done: { $0.store.mainWindow?.isVisible == false }))
++            steps.append(Step(name: "reopening after \(way) shows the same window", act: { _ in reopenApplication() }, done: { smoke in
++                guard let window = smoke.store.mainWindow, window.isVisible, let composer = Screen.composer(in: window) else { return false }
++                return composer === smoke.shownComposer && composer.string == unsent
++            }))
++        }
++        steps.append(Step(name: "clear the typed text", act: { $0.store.conversation.composer(project: $0.project).text = "" }, done: { smoke in
++            smoke.shownComposer?.string.isEmpty == true
++        }))
++        return steps
++    }
++
+     private func composerShows(_ text: String, in thread: String?) -> Bool {
+         guard let window = store.mainWindow, store.focusedThread == thread, let shown = Screen.composer(in: window) else { return false }
+         return shown.string == text && window.firstResponder === shown
+diff --git a/macos/Sources/App/Stress/StressSeed.swift b/macos/Sources/App/Stress/StressSeed.swift
+index 30d954713..d8ef1c105 100644
+--- a/macos/Sources/App/Stress/StressSeed.swift
++++ b/macos/Sources/App/Stress/StressSeed.swift
+@@ -197,13 +197,20 @@ func skipOnboarding(_ store: StudioStore, _ window: NSWindow) async throws {
+ }
+ 
+ @MainActor
+-func reopenMainWindow(_ store: StudioStore) async throws -> NSWindow {
++func reopenApplication() {
+     let reopen = NSAppleEventDescriptor(
+         eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEReopenApplication),
+         targetDescriptor: NSAppleEventDescriptor(processIdentifier: ProcessInfo.processInfo.processIdentifier),
+         returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID)
+     )
+     _ = try? reopen.sendEvent(options: [.noReply], timeout: 2)
++}
++
++@MainActor
++func reopenMainWindow(_ store: StudioStore) async throws -> NSWindow {
++    if visibleMainWindow(store) == nil {
++        reopenApplication()
++    }
+     return try await frontMainWindow(store, "the main window to reopen")
+ }
+ 
+diff --git a/macos/Sources/App/StudioCommands.swift b/macos/Sources/App/StudioCommands.swift
+index 7a2450c34..6d37f1502 100644
+--- a/macos/Sources/App/StudioCommands.swift
++++ b/macos/Sources/App/StudioCommands.swift
+@@ -44,16 +44,17 @@ struct MenuState: Equatable {
+ 
+ @MainActor
+ final class CommandRefresh: ObservableObject {
+-    private static let coalescing = Duration.milliseconds(200)
++    private static let quiet = Duration.seconds(1)
+ 
+     private let store: StudioStore
+     private var known: Set<String> = []
+-    private var scheduled = false
++    private var pending: Task<Void, Never>?
+     private(set) var state = MenuState()
+ 
+     init(store: StudioStore) {
+         self.store = store
+         track()
++        NotificationCenter.default.addObserver(self, selector: #selector(menuOpened(_:)), name: NSMenu.didBeginTrackingNotification, object: nil)
+     }
+ 
+     func command(_ id: String) -> MenuCommand {
+@@ -66,16 +67,26 @@ final class CommandRefresh: ObservableObject {
+     }
+ 
+     private func schedule() {
+-        guard !scheduled else { return }
+-        scheduled = true
+-        Task { @MainActor [weak self] in
+-            try? await Task.sleep(for: Self.coalescing)
+-            self?.scheduled = false
+-            self?.track()
++        guard pending == nil else { return }
++        pending = Task {
++            var seen: MenuState?
++            while (try? await Task.sleep(for: Self.quiet)) != nil {
++                let next = snapshot()
++                if next == seen { return track() }
++                seen = next
++            }
++        }
++    }
++
++    @objc private func menuOpened(_ notification: Notification) {
++        if notification.object as? NSMenu === NSApp.mainMenu {
++            track()
+         }
+     }
+ 
+     private func track() {
++        pending?.cancel()
++        pending = nil
+         let next = withObservationTracking {
+             snapshot()
+         } onChange: { [weak self] in
+@@ -150,7 +161,7 @@ struct StudioCommands: Commands {
+             }
+         }
+         CommandGroup(replacing: .saveItem) {
+-            Button("Close Window") { NSApp.keyWindow?.performClose(nil) }
++            Button("Close Window") { store.closeWindow(NSApp.keyWindow) }
+                 .keyboardShortcut("w", modifiers: [.command, .shift])
+         }
+         CommandGroup(replacing: .undoRedo) {
+diff --git a/macos/Sources/App/Warmup.swift b/macos/Sources/App/Warmup.swift
+new file mode 100644
+index 000000000..682ce104d
+--- /dev/null
++++ b/macos/Sources/App/Warmup.swift
+@@ -0,0 +1,43 @@
++import AppKit
++import SwiftUI
++
++enum Idle {
++    private static let quiet: TimeInterval = 1
++
++    static func nextRefresh() async {
++        try? await Task.sleep(for: .milliseconds(16))
++    }
++
++    static func wait() async {
++        repeat {
++            try? await Task.sleep(for: .seconds(quiet))
++        } while !Task.isCancelled && sinceInput() < quiet
++    }
++
++    private static func sinceInput() -> TimeInterval {
++        guard let any = CGEventType(rawValue: ~0) else { return quiet }
++        return CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: any)
++    }
++}
++
++@MainActor
++enum Warmup {
++    static func run() async {
++        await Idle.wait()
++        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: .borderless, backing: .buffered, defer: false)
++        window.isReleasedWhenClosed = false
++        window.alphaValue = 0
++        window.ignoresMouseEvents = true
++        guard let anchor = window.contentView else { return }
++        window.orderBack(nil)
++        let popover = NSPopover()
++        popover.behavior = .applicationDefined
++        popover.animates = false
++        let levels = ThinkingMenu.rows(levels: ["off", "low", "high"], current: "low") { _ in }
++        popover.contentViewController = NSHostingController(rootView: PickerPanel(rows: levels, width: 220) {})
++        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
++        popover.contentViewController?.view.window?.alphaValue = 0
++        popover.close()
++        window.close()
++    }
++}
+diff --git a/macos/Sources/Design/PickerPanel.swift b/macos/Sources/Design/PickerPanel.swift
+index 8449d83eb..f11e58fa5 100644
+--- a/macos/Sources/Design/PickerPanel.swift
++++ b/macos/Sources/Design/PickerPanel.swift
+@@ -21,6 +21,8 @@ private struct PickerGroup: Identifiable {
+ }
+ 
+ struct PickerPanel: View {
++    private static let unscrolledRows = 7
++
+     let rows: [PickerRow]
+     let query: Binding<String>?
+     let prompt: String
+@@ -50,6 +52,7 @@ struct PickerPanel: View {
+         self.width = width
+         self.maxHeight = maxHeight
+         self.dismiss = dismiss
++        _highlighted = State(initialValue: Self.initialHighlight(rows))
+     }
+ 
+     var body: some View {
+@@ -73,10 +76,7 @@ struct PickerPanel: View {
+             .frame(width: width)
+             .modifier(PickerKeyFocus(active: query == nil, focused: $focused) { handle($0, proxy: proxy) })
+         }
+-        .onAppear {
+-            highlighted = initialHighlight
+-            focused = true
+-        }
++        .onAppear { focused = true }
+         .onChange(of: rows.map(\.id)) { resync() }
+     }
+ 
+@@ -95,31 +95,39 @@ struct PickerPanel: View {
+         .frame(height: 36)
+     }
+ 
+-    private var list: some View {
+-        ScrollView {
+-            LazyVStack(alignment: .leading, spacing: 0) {
+-                ForEach(groups) { group in
+-                    if let section = group.title {
+-                        header(section, first: group.id == 0)
+-                    } else if group.id > 0 {
+-                        Hairline()
+-                            .padding(.horizontal, 4)
+-                            .padding(.vertical, 5)
+-                    }
+-                    ForEach(group.rows) { row in
+-                        PickerRowView(row: row, highlighted: highlighted == row.id) {
+-                            hover(row)
+-                        } activate: {
+-                            activate(row)
+-                        }
+-                        .id(row.id)
+-                    }
++    @ViewBuilder private var list: some View {
++        if query == nil, rows.count <= Self.unscrolledRows {
++            VStack(alignment: .leading, spacing: 0) { entries }
++                .padding(6)
++        } else {
++            ScrollView {
++                LazyVStack(alignment: .leading, spacing: 0) { entries }
++                    .padding(6)
++            }
++            .frame(maxHeight: maxHeight)
++            .fixedSize(horizontal: false, vertical: true)
++        }
++    }
++
++    private var entries: some View {
++        ForEach(groups) { group in
++            if let section = group.title {
++                header(section, first: group.id == 0)
++            } else if group.id > 0 {
++                Hairline()
++                    .padding(.horizontal, 4)
++                    .padding(.vertical, 5)
++            }
++            ForEach(group.rows) { row in
++                PickerRowView(row: row, highlighted: highlighted == row.id) {
++                    hover(row)
++                } activate: {
++                    activate(row)
+                 }
++                .equatable()
++                .id(row.id)
+             }
+-            .padding(6)
+         }
+-        .frame(maxHeight: maxHeight)
+-        .fixedSize(horizontal: false, vertical: true)
+     }
+ 
+     private func header(_ text: String, first: Bool) -> some View {
+@@ -144,7 +152,7 @@ struct PickerPanel: View {
+         return groups
+     }
+ 
+-    private var initialHighlight: String? {
++    private static func initialHighlight(_ rows: [PickerRow]) -> String? {
+         (rows.first { $0.checked && $0.enabled } ?? rows.first(where: \.enabled))?.id
+     }
+ 
+@@ -153,7 +161,7 @@ struct PickerPanel: View {
+         if let query, !query.wrappedValue.isEmpty {
+             highlighted = enabled.first?.id
+         } else if !enabled.contains(where: { $0.id == highlighted }) {
+-            highlighted = initialHighlight
++            highlighted = Self.initialHighlight(rows)
+         }
+     }
+ 
+@@ -239,53 +247,54 @@ private struct PickerKeyFocus: ViewModifier {
+     }
+ }
+ 
+-private struct PickerRowView: View {
++private struct PickerRowView: View, Equatable {
+     let row: PickerRow
+     let highlighted: Bool
+     let hover: () -> Void
+     let activate: () -> Void
+ 
++    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
++        let (left, right) = (lhs.row, rhs.row)
++        return lhs.highlighted == rhs.highlighted && left.id == right.id && left.title == right.title && left.symbol == right.symbol
++            && left.subtitle == right.subtitle && left.detail == right.detail && left.checked == right.checked
++            && left.enabled == right.enabled && left.destructive == right.destructive
++    }
++
+     var body: some View {
+-        Button(action: activate) {
+-            HStack(alignment: row.subtitle == nil ? .center : .firstTextBaseline, spacing: 8) {
+-                if let symbol = row.symbol {
+-                    Image(systemName: symbol)
+-                        .icon(.inline)
+-                        .foregroundStyle(row.destructive ? Theme.danger : Theme.text)
+-                        .frame(width: 18)
+-                        .accessibilityHidden(true)
+-                }
+-                labels
+-                Spacer(minLength: 0)
+-                if let detail = row.detail {
+-                    Text(detail)
+-                        .font(.system(size: 11.5))
+-                        .foregroundStyle(Theme.secondaryText)
+-                }
++        HStack(alignment: row.subtitle == nil ? .center : .firstTextBaseline, spacing: 8) {
++            if let symbol = row.symbol {
++                Image(systemName: symbol)
++                    .icon(.inline)
++                    .foregroundStyle(row.destructive ? Theme.danger : Theme.text)
++                    .frame(width: 18)
++            }
++            labels
++            Spacer(minLength: 0)
++            if let detail = row.detail {
++                Text(detail)
++                    .font(.system(size: 11.5))
++                    .foregroundStyle(Theme.secondaryText)
++            }
++            if row.checked {
+                 Image(systemName: "checkmark")
+                     .icon(.inline)
+                     .foregroundStyle(Theme.primary)
+                     .frame(width: 16)
+-                    .opacity(row.checked ? 1 : 0)
+-                    .accessibilityHidden(true)
+             }
+-            .padding(.horizontal, 8)
+-            .padding(.vertical, row.subtitle == nil ? 0 : 5)
+-            .frame(minHeight: 30)
+-            .contentShape(Rectangle())
+-            .rowSurface(selected: row.checked, hovering: highlighted && row.enabled)
+         }
+-        .buttonStyle(.plain)
+-        .disabled(!row.enabled)
+-        .opacity(row.enabled ? 1 : 0.45)
++        .padding(.leading, 8)
++        .padding(.trailing, row.checked ? 8 : 32)
++        .padding(.vertical, row.subtitle == nil ? 0 : 5)
++        .frame(minHeight: 30)
++        .rowSurface(selected: row.checked, hovering: highlighted && row.enabled)
++        .opacity(row.enabled ? 1 : 0.25)
+         .onContinuousHover { phase in
+             if case .active = phase {
+                 hover()
+             }
+         }
+-        .accessibilityLabel(row.title)
+-        .accessibilityValue([row.subtitle, row.detail].compactMap { $0 }.joined(separator: ", "))
+-        .accessibilityAddTraits(row.checked ? .isSelected : [])
++        .rowButton(row.title, value: [row.subtitle, row.detail].compactMap { $0 }.joined(separator: ", "), selected: row.checked, action: activate)
++        .disabled(!row.enabled)
+     }
+ 
+     private var labels: some View {
+diff --git a/macos/Sources/Design/ShellComponents.swift b/macos/Sources/Design/ShellComponents.swift
+index 10e963b4d..0036401d4 100644
+--- a/macos/Sources/Design/ShellComponents.swift
++++ b/macos/Sources/Design/ShellComponents.swift
+@@ -153,14 +153,15 @@ struct MenuNode: Identifiable {
+     let id: String
+     var title = ""
+     var symbol: String?
++    var image: NSImage?
+     var destructive = false
+     var enabled = true
+     var checked = false
+     var detail: String?
+     let kind: Kind
+ 
+-    static func action(_ title: String, symbol: String? = nil, destructive: Bool = false, enabled: Bool = true, checked: Bool = false, detail: String? = nil, perform: @escaping @MainActor () -> Void) -> MenuNode {
+-        MenuNode(id: title, title: title, symbol: symbol, destructive: destructive, enabled: enabled, checked: checked, detail: detail, kind: .action(perform))
++    static func action(_ title: String, symbol: String? = nil, image: NSImage? = nil, destructive: Bool = false, enabled: Bool = true, checked: Bool = false, detail: String? = nil, perform: @escaping @MainActor () -> Void) -> MenuNode {
++        MenuNode(id: title, title: title, symbol: symbol, image: image, destructive: destructive, enabled: enabled, checked: checked, detail: detail, kind: .action(perform))
+     }
+ 
+     static func submenu(_ title: String, symbol: String? = nil, _ children: [MenuNode]) -> MenuNode {
+@@ -260,7 +261,7 @@ enum NativeMenu {
+ 
+     private static func decorated(_ item: NSMenuItem, _ node: MenuNode) -> NSMenuItem {
+         item.isEnabled = node.enabled
+-        item.image = node.symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: node.title) }
++        item.image = node.image ?? node.symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: node.title) }
+         return item
+     }
+ 
+@@ -291,6 +292,123 @@ struct AnchorView: NSViewRepresentable {
+     }
+ }
+ 
++struct SplitMenuButton: NSViewRepresentable {
++    enum Icon: Equatable {
++        case symbol(String)
++        case image(NSImage)
++
++        fileprivate var image: NSImage? {
++            switch self {
++            case .symbol(let name):
++                NSImage(systemSymbolName: name, accessibilityDescription: nil)?
++                    .withSymbolConfiguration(.init(pointSize: IconSize.inline.points, weight: .regular))
++            case .image(let image): image
++            }
++        }
++    }
++
++    struct Face: Equatable {
++        let title: String
++        let icon: Icon?
++        let name: String
++        let help: String
++    }
++
++    let face: Face
++    let primary: (@MainActor () -> Void)?
++    let menu: @MainActor () -> [MenuNode]
++
++    func makeNSView(context _: Context) -> SplitMenuControl {
++        SplitMenuControl()
++    }
++
++    func updateNSView(_ control: SplitMenuControl, context: Context) {
++        control.show(face, enabled: context.environment.isEnabled, primary: primary, menu: menu)
++    }
++
++    func sizeThatFits(_: ProposedViewSize, nsView control: SplitMenuControl, context _: Context) -> CGSize? {
++        control.intrinsicContentSize
++    }
++}
++
++final class SplitMenuControl: NSView {
++    private static let height: CGFloat = 20
++    private static let arrowWidth: CGFloat = 24
++    private static let padding: CGFloat = 11
++
++    private let main = NSButton()
++    private let arrow = NSButton()
++    private var face: SplitMenuButton.Face?
++    private var primary: (@MainActor () -> Void)?
++    private var menuNodes: (@MainActor () -> [MenuNode])?
++
++    init() {
++        super.init(frame: .zero)
++        for (button, action) in [(main, #selector(runPrimary)), (arrow, #selector(openMenu))] {
++            button.isBordered = false
++            button.target = self
++            button.action = action
++            button.contentTintColor = .secondaryLabelColor
++            addSubview(button)
++        }
++        main.font = .systemFont(ofSize: NSFont.systemFontSize)
++        main.imageHugsTitle = true
++        arrow.imagePosition = .imageOnly
++        arrow.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?
++            .withSymbolConfiguration(.init(pointSize: 9, weight: .bold))
++    }
++
++    @available(*, unavailable)
++    required init?(coder: NSCoder) {
++        nil
++    }
++
++    override var isFlipped: Bool { true }
++
++    override var intrinsicContentSize: NSSize {
++        NSSize(width: mainWidth + Self.arrowWidth, height: Self.height)
++    }
++
++    private var mainWidth: CGFloat {
++        ceil(main.intrinsicContentSize.width) + Self.padding
++    }
++
++    override func layout() {
++        super.layout()
++        main.frame = NSRect(x: 0, y: 0, width: bounds.width - Self.arrowWidth, height: bounds.height)
++        arrow.frame = NSRect(x: main.frame.maxX, y: 0, width: Self.arrowWidth, height: bounds.height)
++    }
++
++    func show(_ face: SplitMenuButton.Face, enabled: Bool, primary: (@MainActor () -> Void)?, menu: @escaping @MainActor () -> [MenuNode]) {
++        self.primary = primary
++        menuNodes = menu
++        main.isEnabled = enabled
++        arrow.isEnabled = enabled
++        guard face != self.face else { return }
++        self.face = face
++        main.title = face.title.isEmpty ? "" : "\u{2009}" + face.title
++        main.image = face.icon?.image
++        main.imagePosition = face.title.isEmpty ? .imageOnly : .imageLeading
++        main.setAccessibilityLabel(face.name)
++        arrow.setAccessibilityLabel("\(face.name), more actions")
++        main.toolTip = face.help
++        arrow.toolTip = face.help
++        needsLayout = true
++    }
++
++    @objc private func runPrimary() {
++        if let primary {
++            primary()
++        } else {
++            openMenu()
++        }
++    }
++
++    @objc private func openMenu() {
++        NativeMenu.popUp(menuNodes?() ?? [], below: self)
++    }
++}
++
+ struct CoreShortcut {
+     private struct Modifier {
+         let names: [String]
+diff --git a/macos/Sources/Design/Theme.swift b/macos/Sources/Design/Theme.swift
+index 3d5b88ebb..a2fdf0ae9 100644
+--- a/macos/Sources/Design/Theme.swift
++++ b/macos/Sources/Design/Theme.swift
+@@ -167,6 +167,16 @@ extension View {
+         modifier(RowSurface(selected: selected, hovering: hovering))
+     }
+ 
++    func rowButton(_ label: String, value: String, selected: Bool = false, action: @escaping () -> Void) -> some View {
++        contentShape(Rectangle())
++            .onTapGesture(perform: action)
++            .accessibilityElement(children: .ignore)
++            .accessibilityLabel(label)
++            .accessibilityValue(value)
++            .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
++            .accessibilityAction(.default, action)
++    }
++
+     func hoverRowSurface(selected: Bool) -> some View {
+         modifier(HoverRowSurface(selected: selected))
+     }
+diff --git a/macos/Sources/Features/Conversation/ComposerControls.swift b/macos/Sources/Features/Conversation/ComposerControls.swift
+index b2054efbb..39f8e2b43 100644
+--- a/macos/Sources/Features/Conversation/ComposerControls.swift
++++ b/macos/Sources/Features/Conversation/ComposerControls.swift
+@@ -232,6 +232,10 @@ struct ModelPickerPanel: View {
+     @State private var query = ""
+     @State private var showsHidden: Bool
+     @State private var focusedProvider: String?
++    @State private var complete = false
++
++    private static let visibleRows = 11
++    private static let firstRows = 5
+ 
+     init(store: StudioStore, revealHidden: Bool = false, dismiss: @escaping () -> Void) {
+         self.store = store
+@@ -247,6 +251,8 @@ struct ModelPickerPanel: View {
+         let current = conversation.currentModel(settings: store.composerSettings)
+         let jumps = jumpOrder(sections)
+         let providers = sections.map(\.id).filter { $0 != "favorites" && $0 != "hidden" }
++        let full = sections.reduce(0) { $0 + $1.models.count } > Self.visibleRows
++        let shown = complete || !full ? sections : sections.prefix(1).map { ModelSection(id: $0.id, title: $0.title, models: Array($0.models.prefix(Self.firstRows))) }
+         VStack(spacing: 0) {
+             if configured.count > 8 {
+                 HStack(spacing: 6) {
+@@ -272,7 +278,7 @@ struct ModelPickerPanel: View {
+                 ScrollViewReader { proxy in
+                     ScrollView {
+                         LazyVStack(alignment: .leading, spacing: 0) {
+-                            ForEach(sections) { section in
++                            ForEach(shown) { section in
+                                 Text(section.title)
+                                     .font(.system(size: 11.5, weight: .medium))
+                                     .foregroundStyle(section.id == focusedProvider ? Color.primary : Theme.secondaryText)
+@@ -303,8 +309,8 @@ struct ModelPickerPanel: View {
+                         }
+                         .padding(6)
+                     }
+-                    .frame(maxHeight: 380)
+-                    .fixedSize(horizontal: false, vertical: true)
++                    .frame(minHeight: full ? 380 : 0, maxHeight: 380)
++                    .fixedSize(horizontal: false, vertical: !full)
+                     .onChange(of: focusedProvider) { _, provider in
+                         guard let provider else { return }
+                         proxy.scrollTo(provider, anchor: .top)
+@@ -354,6 +360,8 @@ struct ModelPickerPanel: View {
+         }
+         .task {
+             conversation.loadMissingModels()
++            await Idle.nextRefresh()
++            complete = true
+         }
+     }
+ 
+@@ -483,38 +491,34 @@ private struct ModelRow: View {
+ 
+     var body: some View {
+         HStack(spacing: 8) {
+-            Button(action: select) {
+-                HStack(spacing: 8) {
+-                    Text(model.name)
+-                        .font(.system(size: 13))
+-                        .lineLimit(1)
+-                    if model.contextWindow > 0 {
+-                        Text(TokenCount(model.contextWindow).text)
+-                            .font(.system(size: 11.5))
+-                            .monospacedDigit()
+-                            .foregroundStyle(Theme.secondaryText)
+-                    }
+-                    Spacer(minLength: 0)
+-                    if let jump {
+-                        Text("⌘\(jump)")
+-                            .font(.system(size: 11))
+-                            .monospacedDigit()
+-                            .foregroundStyle(Theme.secondaryText.opacity(0.8))
+-                            .accessibilityHidden(true)
+-                    }
++            HStack(spacing: 8) {
++                Text(model.name)
++                    .font(.system(size: 13))
++                    .lineLimit(1)
++                if model.contextWindow > 0 {
++                    Text(TokenCount(model.contextWindow).text)
++                        .font(.system(size: 11.5))
++                        .monospacedDigit()
++                        .foregroundStyle(Theme.secondaryText)
++                }
++                Spacer(minLength: 0)
++                if let jump {
++                    Text("⌘\(jump)")
++                        .font(.system(size: 11))
++                        .monospacedDigit()
++                        .foregroundStyle(Theme.secondaryText.opacity(0.8))
++                }
++                if selected {
+                     Image(systemName: "checkmark")
+                         .icon(.inline)
+                         .foregroundStyle(Theme.primary)
+                         .frame(width: 16)
+-                        .opacity(selected ? 1 : 0)
+-                        .accessibilityHidden(true)
+                 }
+-                .opacity(hidden ? 0.55 : 1)
+-                .contentShape(Rectangle())
+             }
+-            .buttonStyle(.plain)
+-            .accessibilityLabel(model.name)
+-            .accessibilityAddTraits(selected ? .isSelected : [])
++            .padding(.trailing, selected ? 0 : 24)
++            .frame(maxHeight: .infinity)
++            .opacity(hidden ? 0.55 : 1)
++            .rowButton(model.name, value: "", selected: selected, action: select)
+             if hidden {
+                 Button(action: toggleHidden) {
+                     Image(systemName: "eye")
+@@ -525,7 +529,7 @@ private struct ModelRow: View {
+                 .buttonStyle(.plain)
+                 .help("Unhide model")
+                 .accessibilityLabel("Unhide \(model.name)")
+-            } else {
++            } else if favorite || hovering {
+                 Button(action: toggleFavorite) {
+                     Image(systemName: favorite ? "star.fill" : "star")
+                         .icon(.inline, .primary)
+@@ -533,9 +537,11 @@ private struct ModelRow: View {
+                         .contentShape(Rectangle())
+                 }
+                 .buttonStyle(.plain)
+-                .opacity(favorite || hovering ? 1 : 0)
+                 .help(favorite ? "Remove from favorites" : "Add to favorites")
+                 .accessibilityLabel(favorite ? "Remove \(model.name) from favorites" : "Add \(model.name) to favorites")
++            } else {
++                Color.clear
++                    .frame(width: 24, height: 24)
+             }
+         }
+         .padding(.horizontal, 8)
+diff --git a/macos/Sources/Features/Conversation/ComposerView.swift b/macos/Sources/Features/Conversation/ComposerView.swift
+index cef8f9dc4..b8885e4be 100644
+--- a/macos/Sources/Features/Conversation/ComposerView.swift
++++ b/macos/Sources/Features/Conversation/ComposerView.swift
+@@ -159,6 +159,10 @@ struct ComposerView: View {
+         store.conversation.submit(project: project, alternate: alternate, settings: store.composerSettings)
+         trigger = nil
+         recall = nil
++        if draft.text.isEmpty {
++            height = lineHeight
++            caret = 0
++        }
+     }
+ 
+     private func caretMoved(text: String, caret: Int) {
+diff --git a/macos/Sources/Features/Conversation/ConversationView.swift b/macos/Sources/Features/Conversation/ConversationView.swift
+index 918b7f017..4b1adbd4c 100644
+--- a/macos/Sources/Features/Conversation/ConversationView.swift
++++ b/macos/Sources/Features/Conversation/ConversationView.swift
+@@ -155,9 +155,19 @@ struct ProjectMenu: View {
+     }
+ }
+ 
++private final class BuiltTimelines {
++    private var ids: [String] = []
++
++    func keep(_ timelines: [Timeline], shown: String?) -> [Timeline] {
++        let kept = timelines.filter { $0.id == shown || ids.contains($0.id) }
++        ids = kept.map(\.id)
++        return kept
++    }
++}
++
+ private struct ConversationColumn: View {
+     let store: StudioStore
+-    @State private var built: [String] = []
++    @State private var built = BuiltTimelines()
+ 
+     var body: some View {
+         let settings = store.pages.settings
+@@ -165,22 +175,12 @@ private struct ConversationColumn: View {
+         let timelines = store.conversation.timelines
+         let shown = store.conversation.selectedID.flatMap { selected in timelines.first { $0.thread == selected }?.id }
+         ZStack {
+-            ForEach(timelines.filter { $0.id == shown || built.contains($0.id) }) { timeline in
++            ForEach(built.keep(timelines, shown: shown)) { timeline in
+                 TimelineSlot(store: store, width: width, thread: timeline.thread, current: timeline.id == shown)
+                     .equatable()
+                     .zIndex(timeline.id == shown ? 1 : 0)
+             }
+         }
+-        .onChange(of: shown, initial: true) { _, shown in
+-            let live = store.conversation.timelines.map(\.id)
+-            var next = built.filter(live.contains)
+-            if let shown, !next.contains(shown) {
+-                next.append(shown)
+-            }
+-            if next != built {
+-                built = next
+-            }
+-        }
+         .environment(\.timeFormat, settings?.timeFormat ?? .locale)
+         .mask {
+             VStack(spacing: 0) {
+@@ -245,6 +245,7 @@ private struct TimelineSlot: View, Equatable {
+     var body: some View {
+         let parked = current ? nil : shown.last
+         TimelineScroll(store: store, width: width, thread: thread, current: current)
++            .pane()
+             .frame(width: parked?.size.width, height: parked?.size.height)
+             .safeAreaPadding(.bottom, parked?.composer ?? 0)
+             .onGeometryChange(for: SlotSpace.self, of: SlotSpace.init) { [shown, current] space in
+diff --git a/macos/Sources/Features/Panels/PanelModels.swift b/macos/Sources/Features/Panels/PanelModels.swift
+index 4a5871faf..38c442972 100644
+--- a/macos/Sources/Features/Panels/PanelModels.swift
++++ b/macos/Sources/Features/Panels/PanelModels.swift
+@@ -37,7 +37,7 @@ enum PanelSurfaceKind: String, CaseIterable, Identifiable {
+     }
+ }
+ 
+-struct PanelLauncherAction: Identifiable {
++struct PanelLauncherAction: Identifiable, Equatable {
+     let kind: PanelSurfaceKind
+     let unavailable: String?
+     let badge: Int
+diff --git a/macos/Sources/Features/Panels/RightPanelView.swift b/macos/Sources/Features/Panels/RightPanelView.swift
+index f56485a34..9f97aa7b7 100644
+--- a/macos/Sources/Features/Panels/RightPanelView.swift
++++ b/macos/Sources/Features/Panels/RightPanelView.swift
+@@ -16,12 +16,15 @@ struct RightPanelView: View {
+             VStack(spacing: 0) {
+                 PanelTabStrip(panels: panels)
+                 Hairline()
+-                Group {
+-                    if let surface = panels.activeContent {
++                let surface = panels.activeContent
++                ZStack {
++                    PanelLauncherView(panels: panels, shown: panels.rightPanelOpen && surface == nil)
++                        .opacity(surface == nil ? 1 : 0)
++                        .allowsHitTesting(surface == nil)
++                        .accessibilityHidden(surface != nil)
++                    if panels.rightPanelOpen, let surface {
+                         PanelSurfaceView(store: store, surface: surface)
+                             .id(surface.id)
+-                    } else {
+-                        PanelLauncherView(panels: panels)
+                     }
+                 }
+                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+@@ -29,7 +32,10 @@ struct RightPanelView: View {
+             }
+             .background(Theme.canvas)
+         }
+-        .pane(minWidth: PanelState.widthRange.lowerBound, maxWidth: panels.rightPanelCovers ? .infinity : panels.rightPanelWidth)
++        .pane(
++            minWidth: panels.rightPanelOpen ? PanelState.widthRange.lowerBound : panels.rightPanelWidth,
++            maxWidth: panels.rightPanelCovers ? .infinity : panels.rightPanelWidth
++        )
+         .transaction { $0.disablesAnimations = true }
+     }
+ 
+@@ -208,12 +214,25 @@ private struct PanelTab: View {
+     }
+ }
+ 
++private final class LauncherContent {
++    var actions: [PanelLauncherAction] = []
++}
++
+ private struct PanelLauncherView: View {
+     let panels: PanelState
++    let shown: Bool
++    @State private var content = LauncherContent()
+     @FocusState private var focused: Bool
+ 
++    private var actions: [PanelLauncherAction] {
++        if shown || content.actions.isEmpty {
++            content.actions = panels.launcherActions()
++        }
++        return content.actions
++    }
++
+     var body: some View {
+-        let actions = panels.launcherActions()
++        let actions = actions
+         VStack(alignment: .leading, spacing: 2) {
+             Text("Open a surface")
+                 .font(.system(size: 13, weight: .semibold))
+@@ -222,13 +241,14 @@ private struct PanelLauncherView: View {
+                 .accessibilityAddTraits(.isHeader)
+             ForEach(actions) { action in
+                 LauncherRow(action: action) { panels.openSurface(action.kind) }
++                    .equatable()
+             }
+         }
+         .frame(maxWidth: 340)
+         .padding(20)
+         .frame(maxWidth: .infinity, maxHeight: .infinity)
+         .contentShape(Rectangle())
+-        .focusable()
++        .focusable(shown)
+         .focusEffectDisabled()
+         .focused($focused)
+         .onKeyPress(phases: .down) { press in
+@@ -238,8 +258,8 @@ private struct PanelLauncherView: View {
+             panels.openSurface(action.kind)
+             return .handled
+         }
+-        .onChange(of: panels.rightPanelOpen, initial: true) { _, open in
+-            if open {
++        .onChange(of: shown, initial: true) { _, shown in
++            if shown {
+                 focused = true
+             }
+         }
+@@ -248,64 +268,60 @@ private struct PanelLauncherView: View {
+     }
+ }
+ 
+-private struct LauncherRow: View {
++private struct LauncherRow: View, Equatable {
+     let action: PanelLauncherAction
+     let open: () -> Void
+     @State private var hovering = false
+ 
++    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
++        lhs.action == rhs.action
++    }
++
+     var body: some View {
+-        Button(action: open) {
+-            HStack(spacing: 10) {
+-                Image(systemName: action.kind.symbol)
+-                    .icon(.control, .primary)
+-                    .frame(width: 22)
+-                    .accessibilityHidden(true)
+-                VStack(alignment: .leading, spacing: 1) {
+-                    HStack(spacing: 6) {
+-                        Text(action.kind.label)
+-                            .font(.system(size: 13))
+-                        if action.badge > 0 {
+-                            Text("\(action.badge)")
+-                                .font(.system(size: 10, weight: .semibold))
+-                                .monospacedDigit()
+-                                .foregroundStyle(.white)
+-                                .padding(.horizontal, 5)
+-                                .frame(minWidth: 16, minHeight: 16)
+-                                .background(Theme.primary, in: Capsule())
+-                        }
+-                    }
+-                    if let detail = copy.detail {
+-                        Text(detail)
+-                            .font(.system(size: 11.5))
+-                            .foregroundStyle(Theme.secondaryText)
+-                            .lineLimit(1)
++        HStack(spacing: 10) {
++            Image(systemName: action.kind.symbol)
++                .icon(.control, .primary)
++                .frame(width: 22)
++            VStack(alignment: .leading, spacing: 1) {
++                HStack(spacing: 6) {
++                    Text(action.kind.label)
++                        .font(.system(size: 13))
++                    if action.badge > 0 {
++                        Text("\(action.badge)")
++                            .font(.system(size: 10, weight: .semibold))
++                            .monospacedDigit()
++                            .foregroundStyle(.white)
++                            .padding(.horizontal, 5)
++                            .frame(minWidth: 16, minHeight: 16)
++                            .background(Theme.primary, in: Capsule())
+                     }
+                 }
+-                Spacer(minLength: 8)
+-                Text(String(action.kind.shortcut).uppercased())
+-                    .font(.system(size: 11, weight: .medium, design: .rounded))
+-                    .foregroundStyle(Theme.secondaryText)
+-                    .frame(width: 20, height: 20)
+-                    .background(Theme.input.opacity(0.6), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
++                if let detail = copy.detail {
++                    Text(detail)
++                        .font(.system(size: 11.5))
++                        .foregroundStyle(Theme.secondaryText)
++                        .lineLimit(1)
++                }
+             }
+-            .padding(.horizontal, 10)
+-            .frame(height: copy.detail == nil ? 34 : 44)
+-            .rowSurface(selected: false, hovering: hovering && action.available)
+-            .contentShape(Rectangle())
++            Spacer(minLength: 8)
++            Text(String(action.kind.shortcut).uppercased())
++                .font(.system(size: 11, weight: .medium, design: .rounded))
++                .foregroundStyle(Theme.secondaryText)
++                .frame(width: 20, height: 20)
++                .background(Theme.input.opacity(0.6), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+         }
+-        .buttonStyle(.plain)
+-        .disabled(!action.available)
+-        .opacity(action.available ? 1 : 0.45)
++        .padding(.horizontal, 10)
++        .frame(height: copy.detail == nil ? 34 : 44)
++        .rowSurface(selected: false, hovering: hovering && action.available)
++        .opacity(action.available ? 1 : 0.25)
+         .onHover { hovering = $0 }
+-        .help(copy.help)
+-        .accessibilityLabel(action.kind.label)
+-        .accessibilityValue(copy.value)
++        .rowButton(action.kind.label, value: copy.value, action: open)
+         .accessibilityHint(copy.hint)
++        .disabled(!action.available)
+     }
+ 
+     private struct Copy {
+         let detail: String?
+-        let help: String
+         let value: String
+         let hint: String
+     }
+@@ -313,11 +329,10 @@ private struct LauncherRow: View {
+     private var copy: Copy {
+         let kind = action.kind
+         if let hint = action.unavailable {
+-            return Copy(detail: hint, help: hint, value: hint, hint: hint)
++            return Copy(detail: hint, value: hint, hint: hint)
+         }
+         return Copy(
+             detail: kind.description,
+-            help: kind.label,
+             value: action.badge > 0 ? "\(action.badge) running" : kind.description ?? "",
+             hint: "Opens the \(kind.label) surface. Shortcut \(String(kind.shortcut).uppercased())."
+         )
+diff --git a/macos/Sources/Features/Root/CommandDispatch.swift b/macos/Sources/Features/Root/CommandDispatch.swift
+index 3ff0f6b9a..4e58169f3 100644
+--- a/macos/Sources/Features/Root/CommandDispatch.swift
++++ b/macos/Sources/Features/Root/CommandDispatch.swift
+@@ -107,7 +107,7 @@ extension StudioStore {
+         case "thread.close":
+             if let window = NSApp.keyWindow, window !== mainWindow { return { window.performClose(nil) } }
+             guard !(onThread && panels.rightPanelOpen) else { return nil }
+-            guard shell.route == .thread, conversation.selectedID != nil else { return { self.mainWindow?.performClose(nil) } }
++            guard shell.route == .thread, conversation.selectedID != nil else { return { self.closeWindow(self.mainWindow) } }
+             return { self.closeThread() }
+         case "thread.recentNext": return { self.cycleRecent(1) }
+         case "thread.recentPrevious": return { self.cycleRecent(-1) }
+diff --git a/macos/Sources/Features/Root/CommandPalette.swift b/macos/Sources/Features/Root/CommandPalette.swift
+index 635d0ff1d..e36d8ff3e 100644
+--- a/macos/Sources/Features/Root/CommandPalette.swift
++++ b/macos/Sources/Features/Root/CommandPalette.swift
+@@ -378,13 +378,17 @@ struct CommandPalette: View {
+ 
+ private struct PaletteList: View {
+     private static let top = "palette-top"
++    private static let visibleRows = 12
++    private static let firstRows = 5
+ 
+     let items: [PaletteItem]
+     let selection: PaletteSelection
+     let empty: String
++    @State private var complete = false
+ 
+     var body: some View {
+         let selected = min(selection.index, items.count - 1)
++        let full = items.count > Self.visibleRows
+         ScrollViewReader { proxy in
+             ScrollView {
+                 LazyVStack(alignment: .leading, spacing: 1) {
+@@ -396,31 +400,37 @@ private struct PaletteList: View {
+                             .frame(maxWidth: .infinity)
+                             .padding(.vertical, 22)
+                     }
+-                    ForEach(Array(items.enumerated()), id: \.element.id) { offset, item in
+-                        if offset == 0 || items[offset - 1].group != item.group {
+-                            Text(item.group)
+-                                .font(.system(size: 11, weight: .semibold))
+-                                .foregroundStyle(Theme.secondaryText)
+-                                .padding(.horizontal, 10)
+-                                .padding(.top, offset == 0 ? 4 : 10)
+-                                .padding(.bottom, 3)
+-                        }
+-                        PaletteRow(item: item, selected: offset == selected)
+-                            .id(item.id)
+-                            .onContinuousHover { phase in
+-                                if case .active = phase { selection.hover(offset) }
++                    ForEach(Array(items.enumerated().prefix(complete || !full ? items.count : Self.firstRows)), id: \.element.id) { offset, item in
++                        VStack(alignment: .leading, spacing: 1) {
++                            if offset == 0 || items[offset - 1].group != item.group {
++                                Text(item.group)
++                                    .font(.system(size: 11, weight: .semibold))
++                                    .foregroundStyle(Theme.secondaryText)
++                                    .padding(.horizontal, 10)
++                                    .padding(.top, offset == 0 ? 4 : 10)
++                                    .padding(.bottom, 3)
+                             }
+-                            .onTapGesture { item.action() }
+-                            .accessibilityElement(children: .combine)
+-                            .accessibilityAddTraits(offset == selected ? [.isButton, .isSelected] : .isButton)
+-                            .accessibilityAction { item.action() }
++                            PaletteRow(item: item, selected: offset == selected)
++                                .onContinuousHover { phase in
++                                    if case .active = phase { selection.hover(offset) }
++                                }
++                                .onTapGesture { item.action() }
++                                .accessibilityElement(children: .combine)
++                                .accessibilityAddTraits(offset == selected ? [.isButton, .isSelected] : .isButton)
++                                .accessibilityAction { item.action() }
++                        }
++                        .id(item.id)
+                     }
+                 }
+                 .padding([.horizontal, .bottom], 6)
+             }
+-            .frame(maxHeight: 400)
+-            .fixedSize(horizontal: false, vertical: true)
++            .frame(minHeight: full ? 400 : 0, maxHeight: 400)
++            .fixedSize(horizontal: false, vertical: !full)
+             .scrollIndicators(.never)
++            .task {
++                await Idle.nextRefresh()
++                complete = true
++            }
+             .onChange(of: selection.reveal) {
+                 guard !items.isEmpty else { return }
+                 let index = min(selection.index, items.count - 1)
+diff --git a/macos/Sources/Features/Root/EditorLauncher.swift b/macos/Sources/Features/Root/EditorLauncher.swift
+index b7278043a..36ce5d8df 100644
+--- a/macos/Sources/Features/Root/EditorLauncher.swift
++++ b/macos/Sources/Features/Root/EditorLauncher.swift
+@@ -62,40 +62,21 @@ struct OpenInEditorButton: View, Equatable {
+     var body: some View {
+         let favorite = EditorLauncher.favorite(favoriteID)
+         let title = favorite.map { "Open in \($0.name)" } ?? "Open in editor"
+-        Menu {
+-            if EditorLauncher.installed.isEmpty {
+-                Text("No installed editors found")
++        SplitMenuButton(face: .init(title: "Open", icon: favorite.map { .image($0.icon) }, name: title, help: title)) {
++            if let favorite {
++                open(with: favorite)
+             }
+-            ForEach(EditorLauncher.installed) { app in
+-                Button {
++        } menu: {
++            guard !EditorLauncher.installed.isEmpty else { return [.action("No installed editors found", enabled: false) {}] }
++            return EditorLauncher.installed.map { app in
++                .action("Open in \(app.name)", image: app.icon) {
+                     favoriteID = app.id
+                     open(with: app)
+-                } label: {
+-                    Label {
+-                        Text("Open in \(app.name)")
+-                    } icon: {
+-                        Image(nsImage: app.icon).accessibilityHidden(true)
+-                    }
+-                }
+-            }
+-        } label: {
+-            HStack(spacing: 5) {
+-                if let favorite {
+-                    Image(nsImage: favorite.icon).accessibilityHidden(true)
+                 }
+-                Text("Open")
+-            }
+-        } primaryAction: {
+-            if let favorite {
+-                open(with: favorite)
+             }
+         }
+-        .menuStyle(.button)
+-        .buttonStyle(.borderless)
+         .fixedSize()
+         .disabled(!enabled)
+-        .help(title)
+-        .accessibilityLabel(title)
+     }
+ 
+     private func open(with app: EditorApp) {
+diff --git a/macos/Sources/Features/Root/GitActions.swift b/macos/Sources/Features/Root/GitActions.swift
+index 8b3528979..52f090b4e 100644
+--- a/macos/Sources/Features/Root/GitActions.swift
++++ b/macos/Sources/Features/Root/GitActions.swift
+@@ -79,45 +79,35 @@ struct GitActionsButton: View {
+     var body: some View {
+         if let status = store.workspace.gitStatus[project], status.isRepo {
+             let action = GitPrimaryAction.resolve(status)
+-            Menu {
+-                Button("Commit…") { perform(.commit) }
+-                    .disabled(!GitPrimaryAction.canCommit(status))
+-                Button(status.upstream == nil ? "Publish Branch" : "Push") { perform(.push) }
+-                    .disabled(!GitPrimaryAction.canPush(status))
+-                Button("Pull") { perform(.pull) }
+-                    .disabled(!GitPrimaryAction.canPull(status))
+-                if GitPrimaryAction.canPull(status), status.ahead > 0 {
+-                    Button("Sync (Pull, then Push)") { perform(.sync) }
+-                }
+-                Divider()
+-                if let pull = status.pullRequest {
+-                    Button("View Pull Request #\(pull.number)") { perform(.viewPullRequest(pull.url)) }
+-                } else {
+-                    Button("Create Pull Request…") { perform(.createPullRequest) }
+-                        .disabled(!GitPrimaryAction.canCreatePullRequest(status))
+-                }
+-                if !status.hasRemote {
+-                    Button("Publish Repository…") { perform(.publish) }
+-                }
+-                Divider()
+-                Button("Refresh Status") { store.core.run { $0.gitStatus(project: project) } }
+-            } label: {
+-                HStack(spacing: 5) {
+-                    Image(systemName: action.label.symbol)
+-                        .icon(.inline)
+-                        .accessibilityHidden(true)
+-                    Text(action.label.title)
+-                }
+-            } primaryAction: {
+-                perform(action)
+-            }
+-            .menuStyle(.button)
+-            .buttonStyle(.borderless)
+-            .fixedSize()
+-            .help(GitPrimaryAction.hint(status))
+-            .accessibilityLabel("Git: \(action.label.title)")
+-            .accessibilityHint(GitPrimaryAction.hint(status))
++            let face = SplitMenuButton.Face(
++                title: action.label.title, icon: .symbol(action.label.symbol), name: "Git: \(action.label.title)", help: GitPrimaryAction.hint(status)
++            )
++            SplitMenuButton(face: face) { perform(action) } menu: { menu(status) }
++                .fixedSize()
++        }
++    }
++
++    private func menu(_ status: GitStatus) -> [MenuNode] {
++        var nodes: [MenuNode] = [
++            .action("Commit…", enabled: GitPrimaryAction.canCommit(status)) { perform(.commit) },
++            .action(status.upstream == nil ? "Publish Branch" : "Push", enabled: GitPrimaryAction.canPush(status)) { perform(.push) },
++            .action("Pull", enabled: GitPrimaryAction.canPull(status)) { perform(.pull) },
++        ]
++        if GitPrimaryAction.canPull(status), status.ahead > 0 {
++            nodes.append(.action("Sync (Pull, then Push)") { perform(.sync) })
++        }
++        nodes.append(.divider("pull-request"))
++        if let pull = status.pullRequest {
++            nodes.append(.action("View Pull Request #\(pull.number)") { perform(.viewPullRequest(pull.url)) })
++        } else {
++            nodes.append(.action("Create Pull Request…", enabled: GitPrimaryAction.canCreatePullRequest(status)) { perform(.createPullRequest) })
++        }
++        if !status.hasRemote {
++            nodes.append(.action("Publish Repository…") { perform(.publish) })
+         }
++        nodes.append(.divider("refresh"))
++        nodes.append(.action("Refresh Status") { store.core.run { $0.gitStatus(project: project) } })
++        return nodes
+     }
+ 
+     private func perform(_ action: GitPrimaryAction) {
+diff --git a/macos/Sources/Features/Root/KeyboardChords.swift b/macos/Sources/Features/Root/KeyboardChords.swift
+index e0dcac16d..97e66a183 100644
+--- a/macos/Sources/Features/Root/KeyboardChords.swift
++++ b/macos/Sources/Features/Root/KeyboardChords.swift
+@@ -62,9 +62,14 @@ extension StudioStore {
+         shell.route == .thread && shell.region == region && responder?.capturesKeys != true
+     }
+ 
++    private static var specificities: [String: Int] = [:]
++
+     static func specificity(_ when: String?) -> Int {
+         guard let when else { return 0 }
+-        return ChordClause.allCases.filter(when.asserts).count
++        if let known = specificities[when] { return known }
++        let clauses = ChordClause.allCases.filter(when.asserts).count
++        specificities[when] = clauses
++        return clauses
+     }
+ }
+ 
+diff --git a/macos/Sources/Features/Root/KeyboardFocus.swift b/macos/Sources/Features/Root/KeyboardFocus.swift
+index 9cff2a216..940a3eaa4 100644
+--- a/macos/Sources/Features/Root/KeyboardFocus.swift
++++ b/macos/Sources/Features/Root/KeyboardFocus.swift
+@@ -69,6 +69,20 @@ extension StudioStore {
+         NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("main") == true } ?? NSApp.mainWindow
+     }
+ 
++    func keepMainWindow() {
++        let button = mainWindow?.standardWindowButton(.closeButton)
++        button?.target = mainWindow
++        button?.action = #selector(NSWindow.putAway(_:))
++    }
++
++    func closeWindow(_ window: NSWindow?) {
++        if window === mainWindow {
++            window?.putAway(nil)
++        } else {
++            window?.performClose(nil)
++        }
++    }
++
+     var availableRegions: [FocusRegion] {
+         var regions: [FocusRegion] = []
+         if shell.sidebarVisible { regions.append(.sidebar) }
+@@ -179,6 +193,16 @@ extension StudioStore {
+     }
+ }
+ 
++extension NSWindow {
++    @objc func putAway(_ sender: Any?) {
++        if styleMask.contains(.fullScreen) {
++            performClose(sender)
++        } else {
++            orderOut(sender)
++        }
++    }
++}
++
+ extension NSView {
+     func firstDescendant<T: NSView>(_ type: T.Type) -> T? {
+         for child in subviews {
+diff --git a/macos/Sources/Features/Root/ProjectScriptsControl.swift b/macos/Sources/Features/Root/ProjectScriptsControl.swift
+index aacffc5df..4ac1665d9 100644
+--- a/macos/Sources/Features/Root/ProjectScriptsControl.swift
++++ b/macos/Sources/Features/Root/ProjectScriptsControl.swift
+@@ -23,56 +23,26 @@ struct ProjectScriptsControl: View {
+         let scripts = store.inbox.projectScripts[project] ?? []
+         let last = store.inbox.lastScript(project)
+         let preferred = scripts.first { $0.id == last } ?? scripts.first
+-        Group {
+-            if let preferred {
+-                Menu {
+-                    ForEach(scripts, id: \.id) { script in
+-                        Button {
+-                            store.runProjectScript(script, in: project)
+-                        } label: {
+-                            Text(script.name)
+-                            if let shortcut = CoreShortcut.display(script.keybinding) {
+-                                Text(shortcut)
+-                            }
+-                        }
+-                    }
+-                    Divider()
+-                    Button("Add Action…") { store.openProjectSettings(project) }
+-                    Button("Import from local-studio.json") { importScripts() }
+-                } label: {
+-                    HStack(spacing: 5) {
+-                        Image(systemName: preferred.symbol)
+-                            .icon(.inline)
+-                            .accessibilityHidden(true)
+-                        Text(preferred.name)
+-                            .lineLimit(1)
+-                    }
+-                } primaryAction: {
+-                    store.runProjectScript(preferred, in: project)
++        let name = preferred.map { "Run \($0.name)" } ?? "Project actions"
++        let face = SplitMenuButton.Face(
++            title: preferred?.name ?? "", icon: .symbol(preferred?.symbol ?? "play.fill"), name: name, help: preferred.map { "\(name): \($0.command)" } ?? name
++        )
++        SplitMenuButton(face: face, primary: preferred.map { script in { store.runProjectScript(script, in: project) } }, menu: { menu(scripts) })
++            .fixedSize()
++            .task(id: project) {
++                if store.inbox.projectScripts[project] == nil {
++                    store.inbox.loadProjectSettings(project)
+                 }
+-                .help("Run \(preferred.name): \(preferred.command)")
+-                .accessibilityLabel("Run \(preferred.name)")
+-            } else {
+-                Menu {
+-                    Button("Add Action…") { store.openProjectSettings(project) }
+-                    Button("Import from local-studio.json") { importScripts() }
+-                } label: {
+-                    Image(systemName: "play.fill")
+-                        .icon(.control)
+-                        .accessibilityHidden(true)
+-                }
+-                .help("Project actions")
+-                .accessibilityLabel("Project actions")
+-            }
+-        }
+-        .menuStyle(.button)
+-        .buttonStyle(.borderless)
+-        .fixedSize()
+-        .task(id: project) {
+-            if store.inbox.projectScripts[project] == nil {
+-                store.inbox.loadProjectSettings(project)
+             }
+-        }
++    }
++
++    private func menu(_ scripts: [ProjectScript]) -> [MenuNode] {
++        scripts.map { script in
++            .action(script.name, detail: CoreShortcut.display(script.keybinding)) { store.runProjectScript(script, in: project) }
++        } + (scripts.isEmpty ? [] : [.divider("scripts")]) + [
++            .action("Add Action…") { store.openProjectSettings(project) },
++            .action("Import from local-studio.json") { importScripts() },
++        ]
+     }
+ 
+     private func importScripts() {
+diff --git a/macos/Sources/Features/Root/RootView.swift b/macos/Sources/Features/Root/RootView.swift
+index a3b1b2b02..19c83b526 100644
+--- a/macos/Sources/Features/Root/RootView.swift
++++ b/macos/Sources/Features/Root/RootView.swift
+@@ -73,7 +73,10 @@ struct RootView: View {
+             CloneRepositorySheet(store: store)
+         }
+         .themeRoot()
+-        .onAppear { PageCommands.install(store) }
++        .onAppear {
++            PageCommands.install(store)
++            store.keepMainWindow()
++        }
+         .transaction { $0.disablesAnimations = true }
+     }
+ 
+@@ -160,6 +163,7 @@ struct RootView: View {
+ 
+ private struct MainColumn: View {
+     let store: StudioStore
++    @State private var panelBuilt = false
+ 
+     var body: some View {
+         let shell = store.shell
+@@ -183,12 +187,20 @@ private struct MainColumn: View {
+                     .overlay(alignment: .top) { NoticeStack(store: store) }
+                     .pane(minWidth: Theme.Metrics.threadMinWidth)
+                 }
+-                if panels.rightPanelOpen {
++                if panels.rightPanelOpen || panelBuilt {
+                     RightPanelView(store: store)
+                         .focusRegionFrame(.rightPanel, in: shell)
++                        .frame(width: panels.rightPanelOpen ? nil : 0, alignment: .leading)
++                        .clipped()
++                        .allowsHitTesting(panels.rightPanelOpen)
++                        .accessibilityHidden(!panels.rightPanelOpen)
+                         .layoutPriority(1)
+                 }
+             }
++            .task {
++                await Idle.wait()
++                panelBuilt = true
++            }
+             .overlay(alignment: .top) {
+                 if panels.rightPanelCovers {
+                     NoticeStack(store: store)
+diff --git a/macos/Sources/Features/Sidebar/SidebarView.swift b/macos/Sources/Features/Sidebar/SidebarView.swift
+index 30f165432..0bea4c368 100644
+--- a/macos/Sources/Features/Sidebar/SidebarView.swift
++++ b/macos/Sources/Features/Sidebar/SidebarView.swift
+@@ -14,6 +14,7 @@ struct SidebarView: View {
+             searchRow
+                 .padding(.top, Theme.Metrics.titlebarHeight)
+             content
++                .pane()
+             if let undo = store.inbox.undo {
+                 UndoNotice(undo: undo, store: store)
+             }
+diff --git a/macos/Sources/Features/Studio/InboxStore.swift b/macos/Sources/Features/Studio/InboxStore.swift
+index 069a2cbc3..2e97b62d0 100644
+--- a/macos/Sources/Features/Studio/InboxStore.swift
++++ b/macos/Sources/Features/Studio/InboxStore.swift
+@@ -313,9 +313,14 @@ final class InboxStore {
+         }
+         self.aliases = aliases
+         guard shelved != pendingRows else { return }
++        let started = shelved.count > pendingRows.count
+         pendingRows = shelved
+         pendingIndex = Dictionary(shelved.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+-        rebuild()
++        guard started else { return rebuild() }
++        Task {
++            await Idle.nextRefresh()
++            rebuild()
++        }
+     }
+ 
+     func project(_ id: String?) -> Project? {
