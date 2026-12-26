@@ -849,10 +849,10 @@ index d8ef1c105..dd06d9a7a 100644
                  _ = try await deliver(text, project, thread, send)
 diff --git a/macos/Sources/App/Stress/ViewLab.swift b/macos/Sources/App/Stress/ViewLab.swift
 new file mode 100644
-index 000000000..feebed70b
+index 000000000..0a878de34
 --- /dev/null
 +++ b/macos/Sources/App/Stress/ViewLab.swift
-@@ -0,0 +1,219 @@
+@@ -0,0 +1,220 @@
 +import AppKit
 +import SwiftUI
 +
@@ -922,7 +922,8 @@ index 000000000..feebed70b
 +        var base = 0.0
 +        let single = ProcessInfo.processInfo.environment["DIAG_LAB"] == "singles"
 +        lab.count = single ? 1 : 12
-+        for (name, make) in single ? singles(store) : cases {
++        let only = ProcessInfo.processInfo.environment["DIAG_ONLY"]?.split(separator: ",").map(String.init)
++        for (name, make) in (single ? singles(store) : cases).filter({ item in only?.contains { item.0.hasPrefix($0) } ?? true }) {
 +            var opens: [Double] = [], closes: [Double] = []
 +            for _ in 0..<9 {
 +                try? await Task.sleep(for: .milliseconds(25))

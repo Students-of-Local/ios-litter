@@ -1,0 +1,18 @@
+. "$ROUNDS/lib.sh"
+stub_up
+tree v1; quick V || exit 0
+bench none-1 V "" DIAG_LAB=singles DIAG_ONLY=clear,PICKER,MODEL,PALETTE; echo "@@ none"; grep "^LAB" "$OUT/none-1.log"
+bench a11y-1 V "a11y" DIAG_LAB=singles DIAG_ONLY=clear,PICKER,MODEL,PALETTE; echo "@@ a11y"; grep "^LAB" "$OUT/a11y-1.log"
+bench hover-1 V "hover" DIAG_LAB=singles DIAG_ONLY=clear,PICKER,MODEL,PALETTE; echo "@@ hover"; grep "^LAB" "$OUT/hover-1.log"
+bench tap-1 V "tap" DIAG_LAB=singles DIAG_ONLY=clear,PICKER,MODEL,PALETTE; echo "@@ tap"; grep "^LAB" "$OUT/tap-1.log"
+bench a11y_hover_tap-1 V "a11y,hover,tap" DIAG_LAB=singles DIAG_ONLY=clear,PICKER,MODEL,PALETTE; echo "@@ a11y_hover_tap"; grep "^LAB" "$OUT/a11y_hover_tap-1.log"
+bench a11y_hover_tap-2 V "a11y,hover,tap" DIAG_LAB=singles DIAG_ONLY=clear,PICKER,MODEL,PALETTE; echo "@@ a11y_hover_tap"; grep "^LAB" "$OUT/a11y_hover_tap-2.log"
+bench tap-2 V "tap" DIAG_LAB=singles DIAG_ONLY=clear,PICKER,MODEL,PALETTE; echo "@@ tap"; grep "^LAB" "$OUT/tap-2.log"
+bench hover-2 V "hover" DIAG_LAB=singles DIAG_ONLY=clear,PICKER,MODEL,PALETTE; echo "@@ hover"; grep "^LAB" "$OUT/hover-2.log"
+bench a11y-2 V "a11y" DIAG_LAB=singles DIAG_ONLY=clear,PICKER,MODEL,PALETTE; echo "@@ a11y"; grep "^LAB" "$OUT/a11y-2.log"
+bench none-2 V "" DIAG_LAB=singles DIAG_ONLY=clear,PICKER,MODEL,PALETTE; echo "@@ none"; grep "^LAB" "$OUT/none-2.log"
+bench none-3 V "" DIAG_LAB=singles DIAG_ONLY=clear,PICKER,MODEL,PALETTE; echo "@@ none"; grep "^LAB" "$OUT/none-3.log"
+bench a11y-3 V "a11y" DIAG_LAB=singles DIAG_ONLY=clear,PICKER,MODEL,PALETTE; echo "@@ a11y"; grep "^LAB" "$OUT/a11y-3.log"
+bench hover-3 V "hover" DIAG_LAB=singles DIAG_ONLY=clear,PICKER,MODEL,PALETTE; echo "@@ hover"; grep "^LAB" "$OUT/hover-3.log"
+bench tap-3 V "tap" DIAG_LAB=singles DIAG_ONLY=clear,PICKER,MODEL,PALETTE; echo "@@ tap"; grep "^LAB" "$OUT/tap-3.log"
+bench a11y_hover_tap-3 V "a11y,hover,tap" DIAG_LAB=singles DIAG_ONLY=clear,PICKER,MODEL,PALETTE; echo "@@ a11y_hover_tap"; grep "^LAB" "$OUT/a11y_hover_tap-3.log"
