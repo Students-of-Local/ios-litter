@@ -1,0 +1,18 @@
+. "$ROUNDS/lib.sh"
+stub_up
+tree v2; quick V || exit 0
+bench none-1 V "" DIAG_LAB=singles DIAG_ONLY=clear,PICKER,LIST,CANVAS,PALETTE; echo "@@ none"; grep "^LAB" "$OUT/none-1.log"
+bench symbols-1 V "symbols" DIAG_LAB=singles DIAG_ONLY=clear,PICKER,LIST,CANVAS,PALETTE; echo "@@ symbols"; grep "^LAB" "$OUT/symbols-1.log"
+bench keys-1 V "keys" DIAG_LAB=singles DIAG_ONLY=clear,PICKER,LIST,CANVAS,PALETTE; echo "@@ keys"; grep "^LAB" "$OUT/keys-1.log"
+bench keys_focus-1 V "keys,focus" DIAG_LAB=singles DIAG_ONLY=clear,PICKER,LIST,CANVAS,PALETTE; echo "@@ keys_focus"; grep "^LAB" "$OUT/keys_focus-1.log"
+bench symbols_keys_focus-1 V "symbols,keys,focus" DIAG_LAB=singles DIAG_ONLY=clear,PICKER,LIST,CANVAS,PALETTE; echo "@@ symbols_keys_focus"; grep "^LAB" "$OUT/symbols_keys_focus-1.log"
+bench symbols_keys_focus-2 V "symbols,keys,focus" DIAG_LAB=singles DIAG_ONLY=clear,PICKER,LIST,CANVAS,PALETTE; echo "@@ symbols_keys_focus"; grep "^LAB" "$OUT/symbols_keys_focus-2.log"
+bench keys_focus-2 V "keys,focus" DIAG_LAB=singles DIAG_ONLY=clear,PICKER,LIST,CANVAS,PALETTE; echo "@@ keys_focus"; grep "^LAB" "$OUT/keys_focus-2.log"
+bench keys-2 V "keys" DIAG_LAB=singles DIAG_ONLY=clear,PICKER,LIST,CANVAS,PALETTE; echo "@@ keys"; grep "^LAB" "$OUT/keys-2.log"
+bench symbols-2 V "symbols" DIAG_LAB=singles DIAG_ONLY=clear,PICKER,LIST,CANVAS,PALETTE; echo "@@ symbols"; grep "^LAB" "$OUT/symbols-2.log"
+bench none-2 V "" DIAG_LAB=singles DIAG_ONLY=clear,PICKER,LIST,CANVAS,PALETTE; echo "@@ none"; grep "^LAB" "$OUT/none-2.log"
+bench none-3 V "" DIAG_LAB=singles DIAG_ONLY=clear,PICKER,LIST,CANVAS,PALETTE; echo "@@ none"; grep "^LAB" "$OUT/none-3.log"
+bench symbols-3 V "symbols" DIAG_LAB=singles DIAG_ONLY=clear,PICKER,LIST,CANVAS,PALETTE; echo "@@ symbols"; grep "^LAB" "$OUT/symbols-3.log"
+bench keys-3 V "keys" DIAG_LAB=singles DIAG_ONLY=clear,PICKER,LIST,CANVAS,PALETTE; echo "@@ keys"; grep "^LAB" "$OUT/keys-3.log"
+bench keys_focus-3 V "keys,focus" DIAG_LAB=singles DIAG_ONLY=clear,PICKER,LIST,CANVAS,PALETTE; echo "@@ keys_focus"; grep "^LAB" "$OUT/keys_focus-3.log"
+bench symbols_keys_focus-3 V "symbols,keys,focus" DIAG_LAB=singles DIAG_ONLY=clear,PICKER,LIST,CANVAS,PALETTE; echo "@@ symbols_keys_focus"; grep "^LAB" "$OUT/symbols_keys_focus-3.log"
