@@ -998,7 +998,7 @@ index 000000000..9d8b52625
 +    }
 +}
 diff --git a/macos/Sources/App/Stress/StressHarness.swift b/macos/Sources/App/Stress/StressHarness.swift
-index 234ed0daa..251e960e2 100644
+index 234ed0daa..9c5c283ce 100644
 --- a/macos/Sources/App/Stress/StressHarness.swift
 +++ b/macos/Sources/App/Stress/StressHarness.swift
 @@ -153,6 +153,7 @@ final class StressHarness: NSObject {
@@ -1138,7 +1138,7 @@ index 234ed0daa..251e960e2 100644
 +            for thread in order { store.open(thread); try await Task.sleep(for: .milliseconds(400)); print("SEG --- thread \(store.focusedProject ?? "-")"); ViewLab.dumpControls(window) }
 +            if ProcessInfo.processInfo.environment["DIAG_LAB"] == "seg" { store.stop(); exit(0) }
 +            await ViewLab.run(store)
-+            if ProcessInfo.processInfo.environment["DIAG_LAB"] == "views" {
++            if ProcessInfo.processInfo.environment["DIAG_LAB"] != "popover" {
 +                Diag.end()
 +                print("PASS bench")
 +                store.stop()
@@ -1263,10 +1263,10 @@ index 0b28cf9de..068f0bfb6 100644
                  _ = try await deliver(text, project, thread, send)
 diff --git a/macos/Sources/App/Stress/ViewLab.swift b/macos/Sources/App/Stress/ViewLab.swift
 new file mode 100644
-index 000000000..fc62bb31a
+index 000000000..081353911
 --- /dev/null
 +++ b/macos/Sources/App/Stress/ViewLab.swift
-@@ -0,0 +1,115 @@
+@@ -0,0 +1,153 @@
 +import AppKit
 +import SwiftUI
 +
@@ -1275,7 +1275,7 @@ index 000000000..fc62bb31a
 +final class ViewLab {
 +    static let shared = ViewLab()
 +    var make: (@MainActor (Int) -> AnyView)?
-+    static var extra: [(String, @MainActor (Int) -> AnyView)] = []
++    var count = 12
 +
 +    static func row(_ i: Int) -> HStack<TupleView<(Text, Spacer, Text)>> {
 +        HStack { Text("Choice number \(i)"); Spacer(minLength: 0); Text("x") }
@@ -1334,7 +1334,9 @@ index 000000000..fc62bb31a
 +    static func run(_ store: StudioStore) async {
 +        let lab = shared
 +        var base = 0.0
-+        for (name, make) in cases + labRows(store) {
++        let single = ProcessInfo.processInfo.environment["DIAG_LAB"] == "singles"
++        lab.count = single ? 1 : 12
++        for (name, make) in single ? singles(store) : cases + labRows(store) {
 +            var opens: [Double] = [], closes: [Double] = []
 +            for _ in 0..<9 {
 +                try? await Task.sleep(for: .milliseconds(25))
@@ -1353,7 +1355,7 @@ index 000000000..fc62bb31a
 +            opens = opens.dropFirst(2).sorted()
 +            closes = closes.dropFirst(2).sorted()
 +            if name == "clear" { base = opens[3] }
-+            print(String(format: "LAB %@ open %.1f close %.1f first %.1f each %.2f", name.padding(toLength: 24, withPad: " ", startingAt: 0), opens[3], closes[3], first, (opens[3] - base) / 12))
++            print(String(format: "LAB %@ open %.1f close %.1f first %.1f each %.2f", name.padding(toLength: 24, withPad: " ", startingAt: 0), opens[3], closes[3], first, (opens[3] - base) / Double(lab.count)))
 +        }
 +    }
 +
@@ -1376,10 +1378,46 @@ index 000000000..fc62bb31a
 +    var body: some View {
 +        if let make = ViewLab.shared.make {
 +            VStack(alignment: .leading, spacing: 0) {
-+                ForEach(0..<12, id: \.self) { make($0) }
++                ForEach(0..<ViewLab.shared.count, id: \.self) { make($0) }
 +            }
-+            .frame(width: 320)
++            .frame(width: ViewLab.shared.count == 1 ? 760 : 320)
 +        }
++    }
++}
++
++extension ViewLab {
++    static func singles(_ store: StudioStore) -> [(String, @MainActor (Int) -> AnyView)] {
++        func rows(_ count: Int, _ symbol: Bool) -> [PickerRow] { (0..<count).map { index in PickerRow(id: "r\(index)", title: "Choice number \(index)", symbol: symbol ? "bolt" : nil, checked: index == 1) {} } }
++        let long = "Here is a paragraph with **bold** words and `code` in it, long enough to wrap over two or three lines of the column.\n\n- one item\n- another item\n\n```swift\nlet a = 1\nprint(a)\n```\n"
++        var all: [(String, @MainActor (Int) -> AnyView)] = [
++            ("clear", { _ in AnyView(Color.clear.frame(height: 20)) }),
++            ("scroll empty", { _ in AnyView(ScrollView { Text("x") }.frame(height: 200)) }),
++            ("scroll lazy", { _ in AnyView(ScrollView { LazyVStack { Text("x") } }.frame(height: 200)) }),
++            ("scroll lazy fixed", { _ in AnyView(ScrollView { LazyVStack { Text("x") } }.frame(maxHeight: 200).fixedSize(horizontal: false, vertical: true)) }),
++            ("scroll reader", { _ in AnyView(ScrollViewReader { _ in ScrollView { Text("x") }.frame(height: 200) }) }),
++            ("textfield", { _ in AnyView(TextField("Search", text: .constant("")).textFieldStyle(.plain)) }),
++            ("focusable keys", { _ in AnyView(Text("x").focusable().focusEffectDisabled().onKeyPress(phases: [.down, .repeat]) { _ in .ignored }) }),
++            ("toggle mini", { _ in AnyView(Toggle(isOn: .constant(true)) { Text("x") }.toggleStyle(.switch).controlSize(.mini)) }),
++            ("shadow card", { _ in AnyView(Text("x").frame(width: 300, height: 200).background(Theme.overlay, in: RoundedRectangle(cornerRadius: 14, style: .continuous)).shadow(color: Theme.shadow, radius: 24, y: 10)) }),
++            ("PICKER 5", { _ in AnyView(PickerPanel(title: "Thinking", rows: rows(5, false), width: 220) {}) }),
++            ("PICKER 12", { _ in AnyView(PickerPanel(title: "Thinking", rows: rows(12, true), width: 220) {}) }),
++            ("PICKER search", { _ in AnyView(PickerPanel(rows: rows(12, true), query: .constant(""), width: 220) {}) }),
++            ("MODEL PANEL", { _ in AnyView(ModelPickerPanel(store: store) {}) }),
++            ("PALETTE", { _ in AnyView(CommandPalette(store: store, page: .root)) }),
++            ("RIGHT PANEL", { _ in AnyView(RightPanelView(store: store).frame(width: 400, height: 500)) }),
++            ("HEADER", { _ in AnyView(ThreadHeaderBar(store: store, leadingInset: 16, trailingInset: 76).frame(width: 700)) }),
++            ("TOGGLES", { _ in AnyView(PanelToggles(store: store)) }),
++            ("CHROME", { _ in AnyView(WindowChrome(store: store)) }),
++            ("NOTICES", { _ in AnyView(NoticeStack(store: store)) }),
++            ("COMPOSER", { _ in AnyView(ComposerView(store: store).frame(width: 700)) }),
++            ("STRIP", { _ in AnyView(ThreadContextStrip(store: store).frame(width: 700)) }),
++            ("SIDEBAR", { _ in AnyView(SidebarView(store: store).frame(width: 272, height: 600)) }),
++            ("MARKDOWN", { _ in AnyView(MarkdownView(text: long).frame(width: 600)) }),
++        ]
++        for (index, row) in store.conversation.rows.enumerated() {
++            all.append(("ROW \(index) \(String(describing: row).prefix(14))", { _ in AnyView(TimelineRowView(row: row, store: store).frame(width: 700)) }))
++        }
++        return all
 +    }
 +}
 diff --git a/macos/Sources/App/Stress/Warmup.swift b/macos/Sources/App/Stress/Warmup.swift
