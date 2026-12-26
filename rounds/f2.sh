@@ -1,0 +1,34 @@
+. "$ROUNDS/lib.sh"
+stub_up
+bench none-1 A "" DIAG_WARM=1 DIAG_ONLY=switch,sidebar,panel
+bench off-chrome-1 A "chrome" DIAG_WARM=1 DIAG_ONLY=switch,sidebar,panel
+bench off-notices-1 A "notices" DIAG_WARM=1 DIAG_ONLY=switch,sidebar,panel
+bench off-toggles-1 A "toggles" DIAG_WARM=1 DIAG_ONLY=switch,sidebar,panel
+bench off-panelcontent-1 A "panelcontent" DIAG_WARM=1 DIAG_ONLY=switch,sidebar,panel
+bench only-sidebar-1 A "header,composer,strip,toggles,chrome,notices,panelcontent" DIAG_WARM=1 DIAG_ONLY=switch,sidebar,panel
+bench only-header-1 A "sidebar,composer,strip,toggles,chrome,notices,panelcontent" DIAG_WARM=1 DIAG_ONLY=switch,sidebar,panel
+bench only-composer-1 A "sidebar,header,strip,toggles,chrome,notices,panelcontent" DIAG_WARM=1 DIAG_ONLY=switch,sidebar,panel
+bench only-strip-1 A "sidebar,header,composer,toggles,chrome,notices,panelcontent" DIAG_WARM=1 DIAG_ONLY=switch,sidebar,panel
+bench only-toggles-1 A "sidebar,header,composer,strip,chrome,notices,panelcontent" DIAG_WARM=1 DIAG_ONLY=switch,sidebar,panel
+bench only-chrome-1 A "sidebar,header,composer,strip,toggles,notices,panelcontent" DIAG_WARM=1 DIAG_ONLY=switch,sidebar,panel
+bench only-notices-1 A "sidebar,header,composer,strip,toggles,chrome,panelcontent" DIAG_WARM=1 DIAG_ONLY=switch,sidebar,panel
+bench only-panelcontent-1 A "sidebar,header,composer,strip,toggles,chrome,notices" DIAG_WARM=1 DIAG_ONLY=switch,sidebar,panel
+bench all-off-1 A "sidebar,header,composer,strip,toggles,chrome,notices,panelcontent" DIAG_WARM=1 DIAG_ONLY=switch,sidebar,panel
+bench off-side4-1 A "chrome,notices,toggles,panelcontent" DIAG_WARM=1 DIAG_ONLY=switch,sidebar,panel
+bench side4-in-1 A "sidebar,header,composer,strip" DIAG_WARM=1 DIAG_ONLY=switch,sidebar,panel
+bench side4-in-2 A "sidebar,header,composer,strip" DIAG_WARM=1 DIAG_ONLY=switch,sidebar,panel
+bench off-side4-2 A "chrome,notices,toggles,panelcontent" DIAG_WARM=1 DIAG_ONLY=switch,sidebar,panel
+bench all-off-2 A "sidebar,header,composer,strip,toggles,chrome,notices,panelcontent" DIAG_WARM=1 DIAG_ONLY=switch,sidebar,panel
+bench only-panelcontent-2 A "sidebar,header,composer,strip,toggles,chrome,notices" DIAG_WARM=1 DIAG_ONLY=switch,sidebar,panel
+bench only-notices-2 A "sidebar,header,composer,strip,toggles,chrome,panelcontent" DIAG_WARM=1 DIAG_ONLY=switch,sidebar,panel
+bench only-chrome-2 A "sidebar,header,composer,strip,toggles,notices,panelcontent" DIAG_WARM=1 DIAG_ONLY=switch,sidebar,panel
+bench only-toggles-2 A "sidebar,header,composer,strip,chrome,notices,panelcontent" DIAG_WARM=1 DIAG_ONLY=switch,sidebar,panel
+bench only-strip-2 A "sidebar,header,composer,toggles,chrome,notices,panelcontent" DIAG_WARM=1 DIAG_ONLY=switch,sidebar,panel
+bench only-composer-2 A "sidebar,header,strip,toggles,chrome,notices,panelcontent" DIAG_WARM=1 DIAG_ONLY=switch,sidebar,panel
+bench only-header-2 A "sidebar,composer,strip,toggles,chrome,notices,panelcontent" DIAG_WARM=1 DIAG_ONLY=switch,sidebar,panel
+bench only-sidebar-2 A "header,composer,strip,toggles,chrome,notices,panelcontent" DIAG_WARM=1 DIAG_ONLY=switch,sidebar,panel
+bench off-panelcontent-2 A "panelcontent" DIAG_WARM=1 DIAG_ONLY=switch,sidebar,panel
+bench off-toggles-2 A "toggles" DIAG_WARM=1 DIAG_ONLY=switch,sidebar,panel
+bench off-notices-2 A "notices" DIAG_WARM=1 DIAG_ONLY=switch,sidebar,panel
+bench off-chrome-2 A "chrome" DIAG_WARM=1 DIAG_ONLY=switch,sidebar,panel
+bench none-2 A "" DIAG_WARM=1 DIAG_ONLY=switch,sidebar,panel
