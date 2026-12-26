@@ -1,0 +1,4179 @@
+diff --git a/macos/Sources/App/AppDelegate.swift b/macos/Sources/App/AppDelegate.swift
+index d0c5299f4..34c5ce833 100644
+--- a/macos/Sources/App/AppDelegate.swift
++++ b/macos/Sources/App/AppDelegate.swift
+@@ -41,13 +41,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
+         store = StudioStore(launch: Self.bundledDaemon(), controllerMain: Self.bundledController(), optimizerSkill: Self.bundledOptimizerSkill())
+         commandRefresh = CommandRefresh(store: store)
+         super.init()
++        fputs("DIAG delegate made\n", stderr)
+     }
+ 
+     func applicationDidFinishLaunching(_ notification: Notification) {
++        fputs("DIAG launched\n", stderr)
+         let arguments = CommandLine.arguments
+         let renders: [(flag: String, folder: String, run: @MainActor (URL, String?) -> Int32)] = [
+             ("+snapshot", "local-studio-snapshots", Snapshots.run(into:matching:)),
+             ("+motion", "local-studio-motion", MotionCheck.run(into:matching:)),
++            ("+fixes", "local-studio-fixes", FixCheck.run(into:matching:)),
+         ]
+         for render in renders {
+             guard let flag = arguments.firstIndex(of: render.flag) else { continue }
+diff --git a/macos/Sources/App/FixCheck.swift b/macos/Sources/App/FixCheck.swift
+new file mode 100644
+index 000000000..1c1c7d85c
+--- /dev/null
++++ b/macos/Sources/App/FixCheck.swift
+@@ -0,0 +1,456 @@
++import AppKit
++import ImageIO
++import LocalStudioKit
++import SwiftUI
++import UniformTypeIdentifiers
++
++private struct Dice: RandomNumberGenerator {
++    var state: UInt64
++    mutating func next() -> UInt64 {
++        state &+= 0x9E37_79B9_7F4A_7C15
++        var value = state
++        value = (value ^ (value >> 30)) &* 0xBF58_476D_1CE4_E5B9
++        value = (value ^ (value >> 27)) &* 0x94D0_49BB_1331_11EB
++        return value ^ (value >> 31)
++    }
++}
++
++@MainActor
++enum FixCheck {
++    static var failures = 0
++
++    static func expect(_ right: Bool, _ what: String, _ detail: @autoclosure () -> String = "") {
++        if right {
++            print("ok   \(what)")
++        } else {
++            failures += 1
++            print("BAD  \(what) \(detail())")
++        }
++    }
++
++    static func run(into folder: URL, matching _: String?) -> Int32 {
++        setlinebuf(stdout)
++        fputs("DIAG check began\n", stderr)
++        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
++        thumbnails()
++        if ProcessInfo.processInfo.environment["FIX_FIRST"] != nil { return failures == 0 ? 0 : 1 }
++        cancelledQueue()
++        attachments()
++        stash()
++        refused()
++        early()
++        formats(folder)
++        markdown()
++        speed()
++        print(failures == 0 ? "PASS fixes" : "FAIL fixes: \(failures)")
++        return failures == 0 ? 0 : 1
++    }
++
++    static func picture(_ color: NSColor, _ width: Int = 40, _ height: Int = 40) -> NSBitmapImageRep {
++        let rep = NSBitmapImageRep(
++            bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4,
++            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
++        )!
++        NSGraphicsContext.saveGraphicsState()
++        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
++        color.setFill()
++        NSRect(x: 0, y: 0, width: width, height: height).fill()
++        NSGraphicsContext.restoreGraphicsState()
++        return rep
++    }
++
++    static func png(_ color: NSColor) -> Data {
++        picture(color).representation(using: .png, properties: [:])!
++    }
++
++    static let red = png(NSColor(deviceRed: 1, green: 0, blue: 0, alpha: 1))
++    static let blue = png(NSColor(deviceRed: 0, green: 0, blue: 1, alpha: 1))
++
++    static func middle(_ view: some View) -> NSColor? {
++        let host = NSHostingView(rootView: view.frame(width: 300, height: 300))
++        host.frame = NSRect(x: 0, y: 0, width: 300, height: 300)
++        host.layoutSubtreeIfNeeded()
++        fputs("DIAG laid out\n", stderr)
++        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
++        fputs("DIAG loop ran\n", stderr)
++        guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return nil }
++        host.cacheDisplay(in: host.bounds, to: bitmap)
++        return bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.deviceRGB)
++    }
++
++    static func thumbnails() {
++        let first = middle(ThumbnailGrid(thumbnails: [ImageThumbnail(mimeType: "image/png", data: red, width: 40, height: 40)]) { _ in })
++        let second = middle(ThumbnailGrid(thumbnails: [ImageThumbnail(mimeType: "image/png", data: blue, width: 40, height: 40)]) { _ in })
++        let redRight = (first?.redComponent ?? 0) > 0.8 && (first?.blueComponent ?? 1) < 0.3
++        let blueRight = (second?.blueComponent ?? 0) > 0.8 && (second?.redComponent ?? 1) < 0.3
++        expect(redRight && blueRight, "1 each thread draws its own picture", "\(String(describing: first)) \(String(describing: second))")
++    }
++
++    static func open(_ thread: String, _ items: [Item], busy: Bool = false, queue: [QueuedMessage] = []) -> StudioStore {
++        let store = StudioStore(launch: nil)
++        store.select(thread)
++        load(store, thread, items, busy: busy, queue: queue)
++        return store
++    }
++
++    static func load(_ store: StudioStore, _ thread: String, _ items: [Item], busy: Bool = false, queue: [QueuedMessage] = []) {
++        var info = ConversationFixtures.info(busy: busy)
++        info.thread = thread
++        store.receive([.thread(thread: thread, info: info), .transcript(thread: thread, op: .reset(items: items)), .queue(thread: thread, queued: queue)])
++    }
++
++    static func cancelledQueue() {
++        let waiting = QueuedMessage(id: "q1", text: "run the linter", steering: false, sending: false)
++        let store = open("t1", [ConversationFixtures.user(1, turn: 1, "go")], busy: true, queue: [waiting])
++        let draft = store.conversation.composer(project: nil)
++        draft.text = "half a thought"
++        store.conversation.cancelQueued(waiting)
++        expect(draft.text == "half a thought", "2 cancel changes nothing before the core answers", draft.text)
++        store.receive([.queue(thread: "t1", queued: []), .composerText(thread: "t1", text: waiting.text)])
++        expect(draft.text == "half a thought\nrun the linter", "2 the cancelled message joins what was typed", draft.text)
++    }
++
++    static func begin(_ store: StudioStore) -> String {
++        let project = ConversationFixtures.project
++        store.receive([.projects(projects: [project]), ConversationFixtures.modelsUpdate])
++        let first = store.conversation.composer(project: project.id)
++        first.text = "first"
++        first.files = ["notes.txt"]
++        first.attach(image: red, mimeType: "image/png")
++        store.conversation.submit(project: project.id, alternate: false, settings: nil)
++        return store.conversation.pendingDraft ?? "none"
++    }
++
++    static func attachments() {
++        let project = ConversationFixtures.project.id
++        for edit in [true, false] {
++            let store = StudioStore(launch: nil)
++            let start = begin(store)
++            let next = store.conversation.composer(project: project)
++            next.text = "second"
++            next.files = ["plan.md"]
++            next.attach(image: blue, mimeType: "image/png")
++            store.conversation.submit(project: project, alternate: false, settings: nil)
++            store.conversation.composer(project: project).text = "third"
++            if edit {
++                store.conversation.editPending(start)
++                let draft = store.conversation.composer(project: project)
++                let right = draft.text == "first\nsecond\nthird" && draft.images.map(\.data) == [red, blue] && draft.files == ["notes.txt", "plan.md"]
++                expect(right, "3 Edit Message returns the prompt, the follow-up and what was typed", "\(draft.text) \(draft.images.count) \(draft.files)")
++            } else {
++                store.receive([.threadStarted(draft: start, thread: "new")])
++                let sent = store.conversation.outgoing["new"] ?? []
++                let request = sent.first?.shape.request
++                let right = sent.count == 1 && request?.text == "second" && request?.images.map(\.data) == [blue] && request?.files == ["plan.md"]
++                expect(right, "3 a follow-up goes out with its picture and file", "\(sent.count) \(String(describing: request?.files))")
++                let moved = store.conversation.composer(project: project).text == "third" && store.conversation.thread == "new"
++                expect(moved, "3 what was typed moves to the thread")
++            }
++        }
++    }
++
++    static func stash() {
++        let store = StudioStore(launch: nil)
++        let project = ConversationFixtures.project.id
++        let draft = store.conversation.composer(project: project)
++        draft.text = "later"
++        draft.attach(image: blue, mimeType: "image/png")
++        store.conversation.stashPrompt(project: project)
++        expect(draft.isEmpty && draft.images.isEmpty, "3 stash empties the composer")
++        let read = ComposerStash().list(project)
++        expect(read.first?.text == "later" && read.first?.images?.map(\.data) == [blue], "3 the stash on disk holds the picture", "\(read.count)")
++        if let prompt = store.conversation.stash.list(project).first {
++            store.conversation.restoreStash(prompt, project: project)
++        }
++        expect(draft.text == "later" && draft.images.count == 1, "3 a stashed prompt comes back with its picture", "\(draft.text) \(draft.images.count)")
++        let old = Data(#"[{"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","text":"old","files":[],"contexts":[],"created":0}]"#.utf8)
++        let decoded = try? JSONDecoder().decode([StashedPrompt].self, from: old)
++        expect(decoded?.first?.text == "old", "3 a stash of an older version still opens")
++    }
++
++    static func refused() {
++        let store = StudioStore(launch: nil)
++        let start = begin(store)
++        store.receive([.threadStarted(draft: start, thread: "new")])
++        load(store, "new", [])
++        expect(store.conversation.entries.count == 1, "5 the first prompt shows while its answer is open", "\(store.conversation.entries.count)")
++        store.receive([.requestFailed(request: start, message: "no credits")])
++        let draft = store.conversation.composer(project: nil)
++        let back = draft.text == "first" && draft.images.count == 1 && draft.files == ["notes.txt"]
++        expect(store.conversation.entries.isEmpty && back && store.notice?.text == "no credits",
++               "5 a refused first prompt returns to the composer with the error",
++               "\(store.conversation.entries.count) \(draft.text) \(draft.images.count) \(store.notice?.text ?? "no notice")")
++
++        let kept = StudioStore(launch: nil)
++        let good = begin(kept)
++        kept.receive([.threadStarted(draft: good, thread: "new"), .sent(request: good, thread: "new")])
++        load(kept, "new", [ConversationFixtures.user(1, turn: 1, "first")], busy: true)
++        kept.receive([.requestFailed(request: good, message: "late")])
++        expect(kept.conversation.entries.count == 1 && kept.conversation.composer(project: nil).isEmpty, "5 an accepted first prompt stays")
++    }
++
++    static func early() {
++        for refuse in [false, true] {
++            let store = StudioStore(launch: nil)
++            store.select("t2")
++            store.conversation.composer(project: nil).text = "again"
++            store.conversation.submit(project: nil, alternate: false, settings: nil)
++            let before = store.conversation.sendingMessages.count
++            load(store, "t2", [ConversationFixtures.user(1, turn: 1, "again"), ConversationFixtures.assistant(2, turn: 1, [.text(text: "done")])])
++            let after = store.conversation.sendingMessages.count
++            expect(before == 1 && after == 1, "6 the bubble stays when the old thread loads", "\(before) \(after)")
++            guard let request = store.conversation.sendingMessages.first?.id else { continue }
++            if refuse {
++                store.receive([.requestFailed(request: request, message: "refused")])
++                let back = store.conversation.composer(project: nil).text == "again" && store.notice?.text == "refused"
++                expect(back && store.conversation.sendingMessages.isEmpty, "6 a refusal returns the text and shows the error")
++            } else {
++                store.receive([.transcript(thread: "t2", op: .insert(index: 2, item: ConversationFixtures.user(3, turn: 2, "again")))])
++                expect(store.conversation.sendingMessages.isEmpty && store.conversation.entries.count == 3, "6 the bubble goes when the daemon has the message")
++            }
++        }
++    }
++
++    struct PictureFile {
++        let name: String
++        let data: Data?
++        let result: String?
++    }
++
++    static func turned(_ image: CGImage?, _ type: UTType) -> Data? {
++        let data = NSMutableData()
++        guard let image, let to = CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil) else { return nil }
++        CGImageDestinationAddImage(to, image, [kCGImagePropertyOrientation: 6] as CFDictionary)
++        return CGImageDestinationFinalize(to) ? data as Data : nil
++    }
++
++    static func formats(_ folder: URL) {
++        let wide = picture(.orange, 3000, 1000)
++        let plainPNG = wide.representation(using: .png, properties: [:])
++        var files = [
++            PictureFile(name: "a.png", data: plainPNG, result: "image/png"),
++            PictureFile(name: "b.jpg", data: wide.representation(using: .jpeg, properties: [:]), result: "image/jpeg"),
++            PictureFile(name: "c.gif", data: wide.representation(using: .gif, properties: [:]), result: "image/gif"),
++            PictureFile(name: "d.tiff", data: wide.representation(using: .tiff, properties: [:]), result: "converted"),
++            PictureFile(name: "e.bmp", data: wide.representation(using: .bmp, properties: [:]), result: "converted"),
++            PictureFile(name: "really-png.heic", data: plainPNG, result: "image/png"),
++            PictureFile(name: "broken.png", data: Data("not a picture".utf8), result: nil),
++        ]
++        if let data = turned(wide.cgImage, .heic) {
++            files.append(PictureFile(name: "f.heic", data: data, result: "turned"))
++        } else {
++            print("skip f.heic: this machine cannot write it")
++        }
++        if let data = turned(wide.cgImage, .tiff) {
++            files.append(PictureFile(name: "g.tiff", data: data, result: "turned"))
++        }
++        for file in files {
++            let url = folder.appendingPathComponent(file.name)
++            guard let data = file.data, (try? data.write(to: url)) != nil else {
++                expect(false, "7 \(file.name) could not be written")
++                continue
++            }
++            let draft = ComposerDraft()
++            draft.attach(urls: [url], project: nil)
++            guard let result = file.result else {
++                expect(draft.images.isEmpty && draft.files.count == 1, "7 \(file.name) is attached as a file")
++                continue
++            }
++            guard let image = draft.images.first, let shown = NSBitmapImageRep(data: image.data) else {
++                expect(false, "7 \(file.name) gave no picture", "\(draft.files)")
++                continue
++            }
++            let taken = ["image/png", "image/jpeg", "image/gif", "image/webp"].contains(image.mimeType)
++            let right: Bool
++            switch result {
++            case "converted": right = taken && shown.pixelsWide == 2000
++            case "turned": right = taken && shown.pixelsHigh == 2000 && shown.pixelsWide < 1000
++            default: right = image.mimeType == result && image.data == data
++            }
++            expect(right, "7 \(file.name) goes as \(image.mimeType)", "\(shown.pixelsWide)x\(shown.pixelsHigh)")
++        }
++    }
++
++    static func say(_ color: NSColor) -> String {
++        guard let color = color.usingColorSpace(.deviceRGB) else { return "\(color)" }
++        return "\(color.redComponent) \(color.greenComponent) \(color.blueComponent) \(color.alphaComponent)"
++    }
++
++    static func say(_ style: NSParagraphStyle) -> String {
++        let indents = "\(style.firstLineHeadIndent) \(style.headIndent) \(style.tailIndent)"
++        let gaps = "\(style.paragraphSpacing) \(style.paragraphSpacingBefore) \(style.lineSpacing)"
++        return "\(indents) \(gaps) \(style.textBlocks.count) \(style.tabStops.map(\.location))"
++    }
++
++    static func describe(_ text: NSAttributedString, colours: Bool) -> [String] {
++        var lines: [String] = []
++        var last = ""
++        text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { attributes, range, _ in
++            var parts: [String] = []
++            for (key, value) in attributes {
++                if let font = value as? NSFont {
++                    parts.append("\(key.rawValue)=\(font.fontName) \(font.pointSize)")
++                } else if let color = value as? NSColor {
++                    if colours { parts.append("\(key.rawValue)=\(say(color))") }
++                } else if let style = value as? NSParagraphStyle {
++                    parts.append("style=\(say(style))")
++                } else if let cell = value as? MarkdownCellMark {
++                    parts.append("cell=\(cell.table) \(cell.row) \(cell.column)")
++                } else {
++                    parts.append("\(key.rawValue)=\(value)")
++                }
++            }
++            let line = parts.sorted().joined(separator: ";")
++            if line != last || lines.isEmpty {
++                lines.append("\(range.location) \(line)")
++                last = line
++            }
++        }
++        return lines
++    }
++
++    static let pieces = [
++        "Plain words with **bold**, *slanted*, `code` and a [link](https://example.com).",
++        "Two lines\nin one paragraph",
++        "A hard break  \nafter two spaces",
++        "# Title", "### Smaller title with `code`", "Setext title\n===", "Setext two\n---",
++        "- one\n- two\n  - inner\n  - inner two\n- three",
++        "- loose\n\n- list\n\n  with a second paragraph",
++        "1. first\n2. second\n   ```swift\n   let a = 1\n\n   let b = 2\n   ```\n3. third",
++        "1. first\n\n   more\n\n2. second",
++        "* star\n* list", "+ plus\n+ list",
++        "```swift\nfunc a() {\n\n    return 1\n}\n```",
++        "```\nplain\n\n# not a title\n\n- not a list\n```",
++        "~~~python\nprint('```')\n\nx = 1\n~~~",
++        "````md\n```\ninner\n```\n\nstill inside\n````",
++        "| a | b |\n|---|---|\n| 1 | `2` |\n| **3** | 4 |",
++        "> quoted\n> twice\n\n> another",
++        "> - a list\n>\n> in a quote",
++        "---", "***",
++        "    indented code\n\n    more of it",
++        "Emoji \u{1F9E0} and accents \u{E9}\u{E8} and \u{4E2D}\u{6587}",
++        "<b>html</b> inline", "<div>\n\nblock html\n\n</div>",
++        "2024 was a year.", "-not a list", "*emphasis at the start* of a line", "\\* escaped",
++        "An open **bold that never closes", "An open `code that never closes",
++        "```js\nnever closed\n\nstill code",
++        "Item:\n- right after\n- a paragraph",
++        "a | b\n--|--\n1 | 2\n\nafter the table",
++        "<pre>\nkept\n\n# not a title\n</pre>", "<!-- a\n\nnote -->", "</div>", "<br>",
++        "> ```\n> quoted code", "> ```swift\n> let a = 1\n>\n> let b = 2\n> ```",
++        "- item\n\n  ```\n  never closed\n\n  still", "1) one\n2) two", "10. ten\n11. eleven",
++        "- [ ] to do\n- [x] done", "* * *", "- - -", "-- not a rule", "**bold start** of a line",
++        "> 1. counted\n> 2. in a quote", "- > a quote\n  > in a list", "$$\nx + 1\n\ny\n$$",
++        "\u{65}\u{301} joined", "===", "|", "~~gone~~ text", "   three spaces first", "\ttab first",
++    ]
++
++    static func settle() {
++        let end = Date(timeIntervalSinceNow: 5)
++        repeat {
++            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.03))
++        } while SyntaxHighlighter.shared.busy && Date() < end
++        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
++    }
++
++    static var fixture: String {
++        ConversationFixtures.markdown.compactMap { item -> String? in
++            guard case .assistant(let blocks, _, _, _) = item.kind, case .text(let text)? = blocks.first else { return nil }
++            return text
++        }.joined()
++    }
++
++    static func markdown() {
++        SyntaxHighlighter.shared.warm()
++        settle()
++        var dice = Dice(state: 7)
++        var steps = 0, resumed = 0, wrong = 0
++        var kinds: [String: Int] = [:]
++        var documents = [fixture]
++        documents += pieces.map { "Before.\n\n\($0)\n\nAfter it." }
++        let gaps = ["\n\n", "\n\n", "\n\n", "\n", "\n\n\n"]
++        for _ in 0..<420 {
++            var document = ""
++            for _ in 0..<Int.random(in: 2...9, using: &dice) {
++                document += (pieces.randomElement(using: &dice) ?? "") + (gaps.randomElement(using: &dice) ?? "")
++            }
++            documents.append(document)
++        }
++        var told: Set<String> = []
++        var current = 0
++        func note(_ kind: String, _ text: String, _ left: String, _ right: String) {
++            wrong += 1
++            kinds[kind, default: 0] += 1
++            if told.count < 40, told.insert("\(current) \(kind)").inserted { print("DIFF \(kind)\n--- text\n\(text)\n--- live\n\(left)\n--- whole\n\(right)\n---") }
++        }
++        for (number, text) in documents.enumerated() {
++            current = number
++            let stream = MarkdownStream()
++            let live = MarkdownNSTextView(), whole = MarkdownNSTextView()
++            var end = text.startIndex
++            while end < text.endIndex {
++                end = text.index(end, offsetBy: Int.random(in: 1...24, using: &dice), limitedBy: text.endIndex) ?? text.endIndex
++                let source = MarkdownSource(text: String(text[..<end]), size: 13.5, secondary: false)
++                let next = stream.rendering(source), full = MarkdownRenderer.rendering(source)
++                steps += 1
++                if next.settled > 0 { resumed += 1 }
++                live.show(next)
++                whole.show(full)
++                let shown = live.textStorage?.string ?? ""
++                if next.string.string != full.string.string {
++                    note("words", source.text, next.string.string, full.string.string)
++                } else if shown != full.string.string {
++                    note("storage", source.text, shown, full.string.string)
++                } else {
++                    let left = describe(next.string, colours: false), right = describe(full.string, colours: false)
++                    let high = live.height(for: 560), wanted = whole.height(for: 560)
++                    if left != right {
++                        let first = zip(left, right).first { $0 != $1 }
++                        note("look", source.text, first?.0 ?? "\(left.count)", first?.1 ?? "\(right.count)")
++                    } else if high != wanted {
++                        note("height", source.text, "\(high)", "\(wanted)")
++                    }
++                }
++                let mine = next.codeBlocks.map { "\($0.range) \($0.language ?? "-") \($0.code)" }
++                let theirs = full.codeBlocks.map { "\($0.range) \($0.language ?? "-") \($0.code)" }
++                if mine != theirs {
++                    note("code", source.text, "\(mine)", "\(theirs)")
++                }
++            }
++            settle()
++            let source = MarkdownSource(text: text, size: 13.5, secondary: false)
++            live.show(stream.rendering(source))
++            whole.show(MarkdownRenderer.rendering(source))
++            if let left = live.textStorage, let right = whole.textStorage {
++                let mine = describe(left, colours: true), theirs = describe(right, colours: true)
++                if mine != theirs {
++                    let first = zip(mine, theirs).first { $0 != $1 }
++                    note("colours", text, first?.0 ?? "", first?.1 ?? "")
++                }
++            }
++        }
++        expect(wrong == 0, "8 a streamed reply looks like the whole one: \(documents.count) replies, \(steps) steps, \(resumed) resumed", "\(kinds)")
++        expect(resumed > steps / 3, "8 most steps parse only the open part", "\(resumed) of \(steps)")
++    }
++
++    static func speed() {
++        let document = Array(repeating: fixture, count: 24).joined(separator: "\n\n")
++        settle()
++        for streamed in [false, true] {
++            let stream = MarkdownStream()
++            let view = MarkdownNSTextView()
++            var worst: Duration = .zero, total: Duration = .zero, steps = 0
++            var end = document.startIndex
++            while end < document.endIndex {
++                end = document.index(end, offsetBy: 80, limitedBy: document.endIndex) ?? document.endIndex
++                let source = MarkdownSource(text: String(document[..<end]), size: 13, secondary: streamed)
++                let took = ContinuousClock().measure {
++                    view.show(streamed ? stream.rendering(source) : MarkdownRenderer.rendering(source))
++                    _ = view.height(for: 700)
++                }
++                total += took
++                worst = max(worst, took)
++                steps += 1
++            }
++            print("time \(streamed ? "open part only" : "whole reply") \(document.utf8.count) bytes \(steps) redraws total \(total) worst \(worst)")
++        }
++    }
++}
+diff --git a/macos/Sources/App/ShellSmoke.swift b/macos/Sources/App/ShellSmoke.swift
+index 22281f0c0..52013c396 100644
+--- a/macos/Sources/App/ShellSmoke.swift
++++ b/macos/Sources/App/ShellSmoke.swift
+@@ -48,6 +48,7 @@ final class ShellSmoke {
+             guard let self, index < steps.count else { return }
+             let menu = menuShortcut("Show Terminal") ?? "missing"
+             Self.dump(NSApp.mainMenu).forEach { print($0) }
++            print("DIAG composer “\(store.mainWindow.flatMap(Screen.composer(in:))?.string ?? "none")” responder \(store.mainWindow.map(Screen.responder(in:)) ?? "none") thread \(store.focusedThread ?? "draft") query “\(store.inbox.query)” draft “\(store.conversation.composer(project: project).text)”")
+             finish(passed: false, "timed out at step \(steps[index].name) (Show Terminal shortcut: \(menu), bindings: \(store.pages.keybindings.count))")
+         }
+     }
+diff --git a/macos/Sources/App/Stress/Diag.swift b/macos/Sources/App/Stress/Diag.swift
+new file mode 100644
+index 000000000..f323c0676
+--- /dev/null
++++ b/macos/Sources/App/Stress/Diag.swift
+@@ -0,0 +1,298 @@
++import AppKit
++import Darwin
++import Foundation
++import SwiftUI
++
++final class Sampler: @unchecked Sendable {
++    private let words = UnsafeMutablePointer<UInt>.allocate(capacity: 60_000_000)
++    private let starts = UnsafeMutablePointer<Int>.allocate(capacity: 400_001)
++    private let times = UnsafeMutablePointer<Double>.allocate(capacity: 400_000)
++    private var count = 0
++    private var used = 0
++    private var running = true
++    private static let spins = ProcessInfo.processInfo.environment["DIAG_SAMPLE"] == "spin"
++    private let main: thread_act_t
++    private let top: UInt
++    private let bottom: UInt
++
++    init() {
++        let pthread = pthread_self()
++        main = pthread_mach_thread_np(pthread)
++        top = UInt(bitPattern: pthread_get_stackaddr_np(pthread))
++        bottom = top - UInt(pthread_get_stacksize_np(pthread))
++        starts[0] = 0
++    }
++
++    func start() {
++        let thread = Thread { [self] in
++            var next = Diag.now
++            while running {
++                one()
++                next = max(next + 0.0007, Diag.now)
++                if Self.spins { while Diag.now < next {} } else { usleep(700) }
++            }
++        }
++        thread.qualityOfService = .userInteractive
++        thread.start()
++    }
++
++    private func one() {
++        guard count < 400_000, used < 59_990_000 else { return }
++        var state = arm_thread_state64_t()
++        var size = mach_msg_type_number_t(MemoryLayout<arm_thread_state64_t>.size / MemoryLayout<UInt32>.size)
++        let at = ProcessInfo.processInfo.systemUptime
++        guard thread_suspend(main) == KERN_SUCCESS else { return }
++        let got = withUnsafeMutablePointer(to: &state) { pointer in
++            pointer.withMemoryRebound(to: natural_t.self, capacity: Int(size)) { thread_get_state(main, ARM_THREAD_STATE64, $0, &size) }
++        }
++        var end = used
++        if got == KERN_SUCCESS {
++            words[end] = UInt(state.__pc) & 0x7FFF_FFFF_FFFF
++            words[end + 1] = UInt(state.__lr) & 0x7FFF_FFFF_FFFF
++            end += 2
++            var frame = UInt(state.__fp)
++            while frame > bottom, frame < top - 16, frame & 7 == 0, end - used < 1_500 {
++                let pointer = UnsafePointer<UInt>(bitPattern: frame)
++                guard let pointer else { break }
++                words[end] = pointer[1] & 0x7FFF_FFFF_FFFF
++                end += 1
++                let next = pointer[0]
++                if next <= frame { break }
++                frame = next
++            }
++        }
++        thread_resume(main)
++        times[count] = at
++        used = end
++        count += 1
++        starts[count] = end
++    }
++
++    func write(to folder: URL) {
++        running = false
++        usleep(20_000)
++        try? Data(bytes: words, count: used * 8).write(to: folder.appendingPathComponent("words.bin"))
++        try? Data(bytes: starts, count: (count + 1) * 8).write(to: folder.appendingPathComponent("starts.bin"))
++        try? Data(bytes: times, count: count * 8).write(to: folder.appendingPathComponent("times.bin"))
++        var unique = Set<UInt>(minimumCapacity: 60_000)
++        for index in 0..<used { unique.insert(words[index]) }
++        let list = unique.sorted()
++        let addresses = folder.appendingPathComponent("addresses.txt")
++        try? list.map { "0x" + String($0, radix: 16) }.joined(separator: "\n").write(to: addresses, atomically: true, encoding: .utf8)
++        let images = (0..<_dyld_image_count()).map { index in
++            "\(String(UInt(bitPattern: _dyld_get_image_header(index)), radix: 16)) \(String(cString: _dyld_get_image_name(index)))"
++        }
++        try? images.joined(separator: "\n").write(to: folder.appendingPathComponent("images.txt"), atomically: true, encoding: .utf8)
++        let symbols = folder.appendingPathComponent("symbols.txt")
++        FileManager.default.createFile(atPath: symbols.path, contents: nil)
++        let atos = Process()
++        atos.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
++        atos.arguments = ["-n", "/usr/bin/atos", "-p", "\(getpid())", "-f", addresses.path]
++        atos.standardOutput = try? FileHandle(forWritingTo: symbols)
++        try? atos.run()
++        atos.waitUntilExit()
++        print("DIAG \(count) samples, \(list.count) addresses, atos \(atos.terminationStatus)")
++    }
++}
++
++@MainActor
++enum Diag {
++    private static var events: [String] = []
++    private static var sampler: Sampler?
++    private static let folder = ProcessInfo.processInfo.environment["DIAG_OUT"].map { URL(fileURLWithPath: $0, isDirectory: true) }
++    private static var ring: [String] = []
++    private static var follow = 0
++
++    nonisolated static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
++
++    static func begin() {
++        guard folder != nil else { return }
++        if ProcessInfo.processInfo.environment["DIAG_SAMPLE"] != nil {
++            sampler = Sampler()
++            sampler?.start()
++        }
++        event("begin", "")
++        watch(ProcessInfo.processInfo.environment["DIAG_BODIES"] != nil)
++    }
++
++    static func event(_ kind: String, _ text: String, at: TimeInterval = now) {
++        guard folder != nil else { return }
++        events.append(String(format: "%.4f ", at) + kind + " " + text)
++    }
++
++    static func scroll(_ text: String) {
++        event("scroll", text)
++        if follow > 0 {
++            follow -= 1
++            print(String(format: "DIAG %.4f after: ", now) + text)
++        }
++        ring.append(String(format: "%.4f ", now) + text)
++        if ring.count > 24 { ring.removeFirst() }
++    }
++
++    static func short(_ why: String) {
++        print(String(format: "DIAG %.4f ", now) + why)
++        ring.forEach { print("DIAG   " + $0) }
++        ring = []
++        follow = 16
++    }
++
++    static func end() {
++        guard let folder else { return }
++        event("end", "")
++        watch(false)
++        flushBodies()
++        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
++        sampler?.write(to: folder)
++        try? events.joined(separator: "\n").write(to: folder.appendingPathComponent("events.txt"), atomically: true, encoding: .utf8)
++    }
++}
++
++extension Diag {
++    private static var bodies: [(at: TimeInterval, name: StaticString)] = []
++    private static var depth: [String: Int] = [:]
++    private static var watching = false
++
++    static func body(_ name: StaticString) {
++        if watching { bodies.append((now, name)) }
++    }
++
++    static func watch(_ on: Bool) { watching = on }
++
++    static func timed<Value>(_ name: String, _ kind: String, _ work: () -> Value) -> Value {
++        guard watching else { return work() }
++        let level = depth[name, default: 0]
++        depth[name] = level + 1
++        let start = now
++        let value = work()
++        depth[name] = level
++        if level == 0 {
++            let took = now - start
++            if took > 0.0002 { event("layout", String(format: "%.5f ", took) + kind + " " + name, at: start) }
++        }
++        return value
++    }
++
++    static func flushBodies() {
++        for entry in bodies { event("body", "\(entry.name)", at: entry.at) }
++        bodies = []
++    }
++}
++
++struct Timed: Layout {
++    let name: String
++
++    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
++        MainActor.assumeIsolated { Diag.timed(name, "size") { subviews.first?.sizeThatFits(proposal) ?? .zero } }
++    }
++
++    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
++        MainActor.assumeIsolated { Diag.timed(name, "place") { subviews.first?.place(at: bounds.origin, proposal: proposal) } }
++    }
++}
++
++extension View {
++    func timed(_ name: String) -> some View { Timed(name: name) { self } }
++}
++
++extension Diag {
++    nonisolated static let raw = ProcessInfo.processInfo.environment["DIAG_RAW"] != nil
++    static let offs = Set((ProcessInfo.processInfo.environment["DIAG_OFF"] ?? "").split(separator: ",").map(String.init))
++    static func off(_ name: String) -> Bool { offs.contains(name) }
++
++    private static var woke: TimeInterval?
++    private static var longest: TimeInterval = 0
++    static var mainCPU: TimeInterval { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1e9 }
++
++    static func watchPasses() {
++        let activities = CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue
++        let observer = CFRunLoopObserverCreateWithHandler(nil, activities, true, CFIndex.max) { _, activity in
++            MainActor.assumeIsolated {
++                if activity == .afterWaiting {
++                    woke = now
++                } else if let start = woke {
++                    longest = max(longest, now - start)
++                    woke = nil
++                }
++            }
++        }
++        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
++    }
++
++    static var instructions: Double {
++        var info = rusage_info_v4()
++        let got = withUnsafeMutablePointer(to: &info) { pointer in
++            pointer.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0) }
++        }
++        return got == 0 ? Double(info.ri_instructions) / 1e6 : -1
++    }
++
++    static func measure(_ name: String, _ count: Int, _ act: @MainActor (Int) async throws -> Void) async rethrows {
++        var cpu: [TimeInterval] = []
++        var pass: [TimeInterval] = []
++        var work: [Double] = []
++        for index in 0..<count {
++            try? await Task.sleep(for: .milliseconds(40))
++            let instructionsBefore = instructions
++            let before = mainCPU
++            longest = 0
++            woke = nil
++            event("act", name)
++            let start = now
++            try await act(index)
++            let inline = now - start
++            try? await Task.sleep(for: .milliseconds(200))
++            cpu.append(mainCPU - before)
++            work.append(instructions - instructionsBefore)
++            pass.append(max(longest, inline))
++        }
++        let first = cpu.first ?? 0
++        let rest = cpu.dropFirst(min(4, count / 3)).sorted(), passes = pass.dropFirst(min(4, count / 3)).sorted()
++        let ms = { (value: TimeInterval) in String(format: "%6.1f", value * 1000) }
++        let some = work.dropFirst(min(4, count / 3)).sorted()
++        print(String(format: "INSTR %@ p50 %.1f mean %.1f first %.1f", name.replacingOccurrences(of: " ", with: "-"), some[some.count / 2], some.reduce(0, +) / Double(some.count), work[0]))
++        print("BENCH \(name.padding(toLength: 22, withPad: " ", startingAt: 0)) cpu p50 \(ms(rest[rest.count / 2])) max \(ms(rest[rest.count - 1])) first \(ms(first)) | longest pass p50 \(ms(passes[passes.count / 2])) max \(ms(passes[passes.count - 1]))")
++    }
++}
++
++extension View {
++    @ViewBuilder func offable<M: ViewModifier>(_ name: String, _ modifier: M) -> some View {
++        if Diag.off(name) { self } else { self.modifier(modifier) }
++    }
++
++    @ViewBuilder func columnMask<M: View>(@ViewBuilder _ content: () -> M) -> some View {
++        if Diag.off("mask") { self } else { mask(content) }
++    }
++
++    @ViewBuilder func softEdge() -> some View {
++        if Diag.off("edge") { self } else { scrollEdgeEffectStyle(.soft, for: .all) }
++    }
++}
++
++@MainActor
++enum GraphProfile {
++    private typealias OnGraph = @convention(c) (UnsafeRawPointer?) -> Void
++    private typealias Archive = @convention(c) (UnsafePointer<CChar>?) -> Void
++    static let on = ProcessInfo.processInfo.environment["DIAG_GRAPH"] != nil
++
++    private static func call(_ name: String) {
++        guard on else { return }
++        let framework = dlopen("/System/Library/PrivateFrameworks/AttributeGraph.framework/AttributeGraph", RTLD_NOW)
++        guard let symbol = dlsym(framework, name) else { return print("GRAPH no \(name)") }
++        unsafeBitCast(symbol, to: OnGraph.self)(nil)
++    }
++
++    static func start() {
++        call("AGGraphStartProfiling")
++        call("AGGraphResetProfile")
++    }
++
++    static func stop(_ name: String) {
++        guard on else { return }
++        call("AGGraphStopProfiling")
++        let framework = dlopen("/System/Library/PrivateFrameworks/AttributeGraph.framework/AttributeGraph", RTLD_NOW)
++        guard let symbol = dlsym(framework, "AGGraphArchiveJSON") else { return print("GRAPH no archive") }
++        name.withCString { unsafeBitCast(symbol, to: Archive.self)($0) }
++        print("GRAPH wrote \(name), tmp \(NSTemporaryDirectory())")
++    }
++}
+diff --git a/macos/Sources/App/Stress/FrameMonitor.swift b/macos/Sources/App/Stress/FrameMonitor.swift
+index b72b29799..d2beb38c2 100644
+--- a/macos/Sources/App/Stress/FrameMonitor.swift
++++ b/macos/Sources/App/Stress/FrameMonitor.swift
+@@ -17,7 +17,10 @@ final class FrameMonitor: NSObject {
+     private(set) var interval: TimeInterval = 1.0 / 60.0
+     var recording = false
+     var context = "" {
+-        didSet { watchdog.progress(context: context) }
++        didSet {
++            watchdog.progress(context: context)
++            if context != oldValue { Diag.event("do", context) }
++        }
+     }
+     var onFrame: (() -> Void)?
+ 
+@@ -32,7 +35,9 @@ final class FrameMonitor: NSObject {
+         origin = ProcessInfo.processInfo.systemUptime
+         attach(window: window)
+         watchdog.start { [weak self] posted, latency in
+-            guard let self, recording, latency > Self.stallThreshold else { return }
++            guard let self else { return }
++            if latency > 0.02 { Diag.event(recording ? "late" : "late-unrecorded", String(format: "%.4f ", latency) + context, at: posted) }
++            guard recording, latency > Self.stallThreshold else { return }
+             stalls.append(Lag(at: posted - origin, duration: latency, context: context))
+         }
+     }
+@@ -69,6 +74,7 @@ final class FrameMonitor: NSObject {
+             let delta = link.timestamp - last
+             frames.append(delta)
+             if delta > interval * 1.5 {
++                Diag.event("hitch", String(format: "%.4f", delta), at: last)
+                 hitches.append(Lag(at: elapsed(), duration: delta, context: context))
+             }
+         }
+diff --git a/macos/Sources/App/Stress/StressHarness.swift b/macos/Sources/App/Stress/StressHarness.swift
+index 234ed0daa..fd5ce44d1 100644
+--- a/macos/Sources/App/Stress/StressHarness.swift
++++ b/macos/Sources/App/Stress/StressHarness.swift
+@@ -153,6 +153,7 @@ final class StressHarness: NSObject {
+             if try await !waitFor(1, { Screen.composerFocused(in: window) }) {
+                 record("launch focus", "after launch the composer is not focused; typing would go to \(Screen.responder(in: window))")
+             }
++            if ProcessInfo.processInfo.environment["DIAG_BENCH"] != nil { return try await bench(window) }
+             var seed = StressSeed(store: store)
+             try await seed.run { [weak self] text, _, thread in
+                 guard let self else { throw StressFailure("the harness went away") }
+@@ -164,6 +165,7 @@ final class StressHarness: NSObject {
+             }
+             try await Task.sleep(for: .seconds(1))
+             print("stress window \(Int(window.frame.width))×\(Int(window.frame.height)) key=\(window.isKeyWindow) active=\(NSApp.isActive) visible=\(window.occlusionState.contains(.visible))")
++            Diag.begin()
+             monitor.start(window: window)
+             monitor.onFrame = { [weak self] in self?.check() }
+             clickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+@@ -172,6 +174,7 @@ final class StressHarness: NSObject {
+             }
+             try await Task.sleep(for: .milliseconds(300))
+             monitor.recording = true
++            Diag.event("recording", "")
+             startTicks = store.ticks
+             startUpdates = store.appliedUpdates
+             let end = monitor.elapsed() + duration
+@@ -183,6 +186,7 @@ final class StressHarness: NSObject {
+             }
+             try await settlePendings()
+             monitor.recording = false
++            Diag.event("stopped", "")
+             try await until("every sent turn to finish", sender.turnLimit + 5) {
+                 sender.check()
+                 monitor.progress(ticks: store.ticks)
+@@ -192,6 +196,7 @@ final class StressHarness: NSObject {
+                 KeyDriver.release(in: window)
+             }
+             monitor.stop()
++            Diag.end()
+             clickMonitor.map(NSEvent.removeMonitor)
+             finish()
+         } catch {
+@@ -202,6 +207,117 @@ final class StressHarness: NSObject {
+         }
+     }
+ 
++    // swiftlint:disable:next function_body_length
++    private func bench(_ window: NSWindow) async throws {
++        var seed = StressSeed(store: store)
++        try await seed.run()
++        window.setContentSize(NSSize(width: 1_024, height: 677))
++        try await Task.sleep(for: .seconds(1))
++        Diag.watchPasses()
++        Diag.begin()
++        let order = store.inbox.visibleOrder
++        print("BENCH threads \(order.count), rows \(store.conversation.rows.count), off \(Diag.offs.sorted().joined(separator: ","))")
++        if ProcessInfo.processInfo.environment["DIAG_REFLOW"] != nil {
++            window.setContentSize(NSSize(width: 1_024, height: 490))
++            try await Task.sleep(for: .milliseconds(600))
++            var frames = 0, visits = 0, worst: CGFloat = 0, bad = 0
++            var hit = false
++            monitor.onFrame = { [weak self] in
++                guard let self, let scroll = store.shell.probe.scroll, scroll.thread == store.conversation.selectedID, store.conversation.followsEnd else { return }
++                if scroll.distance > 2 {
++                    frames += 1
++                    worst = max(worst, scroll.distance)
++                    hit = true
++                }
++            }
++            monitor.start(window: window)
++            for thread in order { store.open(thread); try await Task.sleep(for: .milliseconds(400)) }
++            for index in 0..<24 {
++                store.open(order[index % order.count])
++                try await Task.sleep(for: .milliseconds(150))
++                Diag.event("toggle", "\(index)")
++                press(index % 4 == 0 ? "cmd+j" : index % 4 == 1 ? "cmd+b" : index % 4 == 2 ? "cmd+j" : "cmd+option+b", window)
++                try await Task.sleep(for: .milliseconds(200))
++                hit = false
++                Diag.event("visit", "\(index)")
++                store.open(order[(index + 1) % order.count])
++                visits += 1
++                try await Task.sleep(for: .milliseconds(250))
++                if hit { bad += 1 }
++            }
++            print("BENCH reflow: \(bad) of \(visits) visits drew \(frames) frames short of the end, at worst \(worst) pt")
++            Diag.end()
++            print("PASS bench")
++            store.stop()
++            exit(0)
++        }
++        monitor.start(window: window)
++        try await Task.sleep(for: .milliseconds(300))
++        monitor.recording = true
++        Diag.event("recording", "")
++        for (name, act) in ProcessInfo.processInfo.environment["DIAG_WARM"] == nil ? coldActions(window, order) : [] {
++            monitor.context = "cold " + name
++            await Diag.measure("cold " + name, 1) { _ in act() }
++            await Diag.measure("undo " + name, 1) { _ in act() }
++            await Diag.measure("again " + name, 1) { _ in act() }
++            await Diag.measure("undo " + name, 1) { _ in act() }
++        }
++        KeyDriver.release(in: window)
++        if ProcessInfo.processInfo.environment["DIAG_COLD"] != nil {
++            Diag.end()
++            print("PASS bench")
++            store.stop()
++            exit(0)
++        }
++        let same = order.filter { store.inbox.thread($0)?.project == store.inbox.thread(order[0])?.project }
++        for thread in order { store.open(thread); try await Task.sleep(for: .milliseconds(400)) }
++        GraphProfile.start()
++        await Diag.measure("switch", 24) { store.open(order[$0 % order.count]) }
++        GraphProfile.stop("switch.json")
++        if same.count > 1 { await Diag.measure("switch same project", 16) { store.open(same[$0 % same.count]) } }
++        GraphProfile.start()
++        await Diag.measure("draft and back", 16) { index in press(index % 2 == 0 ? "cmd+t" : "cmd+[", window) }
++        GraphProfile.stop("draft.json")
++        store.open(order[0])
++        await Diag.measure("sidebar", 16) { _ in press("cmd+b", window) }
++        GraphProfile.start()
++        await Diag.measure("right panel", 16) { _ in press("cmd+option+b", window) }
++        GraphProfile.stop("panel.json")
++        await Diag.measure("palette", 16) { _ in press("cmd+k", window) }
++        await Diag.measure("terminal", 12) { _ in press("cmd+j", window) }
++        await Diag.measure("model picker", 12) { _ in store.conversation.modelPickerPresented.toggle() }
++        store.focus(.composer)
++        await Diag.measure("click composer", 16) { [self] index in click(index % 2 == 0 ? .timeline : .composer, window) }
++        await Diag.measure("click sidebar", 16) { [self] _ in click(.sidebar, window) }
++        KeyDriver.flags(.control, in: window)
++        await Diag.measure("ctrl tab", 12) { [self] _ in press("ctrl+tab", window, hold: true) }
++        KeyDriver.release(in: window)
++        store.focus(.composer)
++        await Diag.measure("type", 30) { _ in KeyDriver.type("a", in: window) }
++        await Diag.measure("delete", 28) { _ in press("delete", window) }
++        Diag.end()
++        print("PASS bench")
++        store.stop()
++        exit(0)
++    }
++
++    private func coldActions(_ window: NSWindow, _ order: [String]) -> [(String, @MainActor () -> Void)] {
++        var other = false
++        return [
++            ("click composer", { [self] in other.toggle(); click(other ? .composer : .timeline, window) }),
++            ("switch", { [self] in other.toggle(); store.open(order[other ? 1 : 0]) }),
++            ("draft", { [self] in other.toggle(); press(other ? "cmd+[" : "cmd+t", window) }),
++            ("click sidebar", { [self] in click(.sidebar, window) }),
++            ("sidebar", { [self] in press("cmd+b", window) }),
++            ("right panel", { [self] in press("cmd+option+b", window) }),
++            ("palette", { [self] in press("cmd+k", window) }),
++            ("ctrl tab", { [self] in KeyDriver.flags(.control, in: window); press("ctrl+tab", window, hold: true); KeyDriver.release(in: window) }),
++            ("terminal", { [self] in press("cmd+j", window) }),
++            ("model picker", { [self] in store.conversation.modelPickerPresented.toggle() }),
++            ("f6", { [self] in press("f6", window) }),
++        ]
++    }
++
+     private func seedSend(_ text: String, in window: NSWindow, to thread: String?) async throws -> String {
+         guard let index = try await sender.send(text, in: window, to: thread) else { throw StressFailure("“\(text)” could not be sent through the composer") }
+         try await sender.reply(to: index)
+@@ -565,6 +681,7 @@ final class StressHarness: NSObject {
+         checkRows()
+         let thread = store.conversation.thread
+         if thread != previousThread {
++            Diag.scroll("now \(thread?.suffix(4) ?? "draft") rows \(store.conversation.rows.count) busy \(store.conversation.busy) sidebar \(store.shell.sidebarVisible) terminal \(store.panels.terminalOpen) panel \(store.panels.rightPanelOpen)")
+             if let previousThread, let top = lastTop[previousThread] {
+                 expectedTop[previousThread] = followedEnd.contains(previousThread) ? nil : top
+             }
+@@ -730,6 +847,7 @@ final class StressHarness: NSObject {
+         }
+         guard scrolled.contains(thread) else {
+             if scroll.distance > 2 {
++                Diag.short("\(thread) \(scroll.distance) short, after \(monitor.context)")
+                 record("not at bottom", "\(thread) shown \(Int(scroll.distance)) pt above the end (follows end \(store.conversation.followsEnd)), after \(monitor.context)")
+             }
+             return
+diff --git a/macos/Sources/App/Stress/StressSeed.swift b/macos/Sources/App/Stress/StressSeed.swift
+index 0b28cf9de..068f0bfb6 100644
+--- a/macos/Sources/App/Stress/StressSeed.swift
++++ b/macos/Sources/App/Stress/StressSeed.swift
+@@ -110,7 +110,7 @@ struct StressSeed {
+             sent += 1
+             let thread = try await deliver(prompt, project, nil, send)
+             prompts[thread] = prompt
+-            for _ in 1..<plan.turns {
++            for _ in 1..<(ProcessInfo.processInfo.environment["DIAG_SHORT"] == nil ? plan.turns : 1) {
+                 let text = Self.realPrompt(sent)
+                 sent += 1
+                 _ = try await deliver(text, project, thread, send)
+diff --git a/macos/Sources/App/StudioCommands.swift b/macos/Sources/App/StudioCommands.swift
+index 13cb1d888..25b3f89d3 100644
+--- a/macos/Sources/App/StudioCommands.swift
++++ b/macos/Sources/App/StudioCommands.swift
+@@ -83,7 +83,7 @@ final class CommandRefresh: ObservableObject {
+                 self?.schedule()
+             }
+         }
+-        if next != state {
++        if next != state, !Diag.off("menu") {
+             objectWillChange.send()
+             state = next
+         }
+@@ -345,6 +345,7 @@ private struct CommandButton: View {
+     let state: MenuCommand
+ 
+     var body: some View {
++        let _ = Diag.body("CommandButton")
+         Button(title) { store.dispatch(command) }
+             .keyboardShortcut(state.shortcut)
+             .disabled(!state.enabled)
+diff --git a/macos/Sources/Design/Clock.swift b/macos/Sources/Design/Clock.swift
+index 42e7454f8..33eec1a77 100644
+--- a/macos/Sources/Design/Clock.swift
++++ b/macos/Sources/Design/Clock.swift
+@@ -19,6 +19,7 @@ struct TickingText: View {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("TickingText")
+         Text(String(text.map { $0.isNumber ? "0" : $0 }))
+             .hidden()
+             .overlay(alignment: .leading) {
+diff --git a/macos/Sources/Design/Icon.swift b/macos/Sources/Design/Icon.swift
+index 7d3c0f34a..bf60f6645 100644
+--- a/macos/Sources/Design/Icon.swift
++++ b/macos/Sources/Design/Icon.swift
+@@ -37,6 +37,7 @@ struct IconStyle: ViewModifier {
+     @Environment(\.legibilityWeight) private var legibility
+ 
+     func body(content: Content) -> some View {
++        let _ = Diag.body("IconStyle")
+         let styled = content
+             .font(.system(size: size.points, weight: size.weight(heavy: heavy)))
+             .symbolRenderingMode(.monochrome)
+@@ -65,6 +66,7 @@ struct IconLabel: View {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("IconLabel")
+         Label {
+             Text(title)
+         } icon: {
+@@ -80,6 +82,7 @@ struct CloseIconButton: View {
+     let action: () -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("CloseIconButton")
+         Button(action: action) {
+             Image(systemName: "xmark")
+                 .icon(.inline, .primary)
+diff --git a/macos/Sources/Design/PickerPanel.swift b/macos/Sources/Design/PickerPanel.swift
+index 6ed51d352..ca039cacc 100644
+--- a/macos/Sources/Design/PickerPanel.swift
++++ b/macos/Sources/Design/PickerPanel.swift
+@@ -83,6 +83,7 @@ struct PickerPanel: View {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("PickerPanel")
+         ScrollViewReader { proxy in
+             VStack(spacing: 0) {
+                 if let query {
+@@ -264,6 +265,7 @@ private struct PickerKeyFocus: ViewModifier {
+ 
+     @ViewBuilder
+     func body(content: Content) -> some View {
++        let _ = Diag.body("PickerKeyFocus")
+         if active {
+             content
+                 .focusable()
+@@ -283,6 +285,7 @@ private struct PickerRowView: View {
+     let activate: () -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("PickerRowView")
+         Button(action: activate) {
+             HStack(alignment: row.subtitle == nil ? .center : .firstTextBaseline, spacing: 8) {
+                 if let symbol = row.symbol {
+@@ -374,6 +377,7 @@ struct PickerChipButton<Panel: View>: View {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("PickerChipButton")
+         Button {
+             shown.wrappedValue.toggle()
+         } label: {
+diff --git a/macos/Sources/Design/SettingsTile.swift b/macos/Sources/Design/SettingsTile.swift
+index 703317194..c1f03290e 100644
+--- a/macos/Sources/Design/SettingsTile.swift
++++ b/macos/Sources/Design/SettingsTile.swift
+@@ -7,6 +7,7 @@ struct SettingsTile: View {
+     var size: CGFloat = 20
+ 
+     var body: some View {
++        let _ = Diag.body("SettingsTile")
+         RoundedRectangle(cornerRadius: size * 0.25, style: .continuous)
+             .fill(Color(nsColor: color).gradient)
+             .overlay {
+diff --git a/macos/Sources/Design/ShellComponents.swift b/macos/Sources/Design/ShellComponents.swift
+index bc8c9a144..3ebd0ffc0 100644
+--- a/macos/Sources/Design/ShellComponents.swift
++++ b/macos/Sources/Design/ShellComponents.swift
+@@ -7,6 +7,7 @@ struct ProjectTile: View {
+     var size: CGFloat = Theme.Metrics.tile
+ 
+     var body: some View {
++        let _ = Diag.body("ProjectTile")
+         Group {
+             if let project {
+                 face(project)
+@@ -140,6 +141,7 @@ extension BinaryInteger {
+ 
+ struct TitlebarDragArea: View {
+     var body: some View {
++        let _ = Diag.body("TitlebarDragArea")
+         Color.clear
+             .contentShape(Rectangle())
+             .gesture(WindowDragGesture())
+@@ -184,6 +186,7 @@ struct MenuNodes: View {
+     let nodes: [MenuNode]
+ 
+     var body: some View {
++        let _ = Diag.body("MenuNodes")
+         ForEach(nodes) { node in
+             switch node.kind {
+             case .divider:
+@@ -388,6 +391,7 @@ struct ShortcutHint: View {
+     let text: String
+ 
+     var body: some View {
++        let _ = Diag.body("ShortcutHint")
+         Text(text)
+             .font(.system(size: 11))
+             .foregroundStyle(Theme.secondaryText)
+@@ -418,6 +422,7 @@ struct IconMenuButton<Content: View>: View {
+     @ViewBuilder let content: Content
+ 
+     var body: some View {
++        let _ = Diag.body("IconMenuButton")
+         Menu {
+             content
+         } label: {
+diff --git a/macos/Sources/Design/Theme.swift b/macos/Sources/Design/Theme.swift
+index a0850da6b..574d5a6c4 100644
+--- a/macos/Sources/Design/Theme.swift
++++ b/macos/Sources/Design/Theme.swift
+@@ -110,6 +110,7 @@ struct ChromeIconButton: View {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("ChromeIconButton")
+         Button(action: action) {
+             Image(systemName: symbol)
+                 .toolbarIcon()
+@@ -147,6 +148,7 @@ struct RowSurface: ViewModifier {
+     let hovering: Bool
+ 
+     func body(content: Content) -> some View {
++        let _ = Diag.body("RowSurface")
+         content
+             .background {
+                 let shape = RoundedRectangle(cornerRadius: Theme.Metrics.rowRadius, style: .continuous)
+@@ -204,6 +206,7 @@ struct Pane: Layout {
+ 
+ struct Hairline: View {
+     var body: some View {
++        let _ = Diag.body("Hairline")
+         Rectangle()
+             .fill(Theme.hairline)
+             .frame(height: 1)
+@@ -215,6 +218,7 @@ struct HoverRowSurface: ViewModifier {
+     @State private var hovering = false
+ 
+     func body(content: Content) -> some View {
++        let _ = Diag.body("HoverRowSurface")
+         content
+             .rowSurface(selected: selected, hovering: hovering)
+             .onHover { hovering = $0 }
+diff --git a/macos/Sources/Features/Conversation/ComposerAttachments.swift b/macos/Sources/Features/Conversation/ComposerAttachments.swift
+index 514e0c3b3..4a596292f 100644
+--- a/macos/Sources/Features/Conversation/ComposerAttachments.swift
++++ b/macos/Sources/Features/Conversation/ComposerAttachments.swift
+@@ -6,6 +6,7 @@ struct AttachmentStrip: View {
+     let draft: ComposerDraft
+ 
+     var body: some View {
++        let _ = Diag.body("AttachmentStrip")
+         ScrollView(.horizontal, showsIndicators: false) {
+             HStack(spacing: 8) {
+                 ForEach(draft.images) { image in
+@@ -57,6 +58,7 @@ private struct AttachmentChip: View {
+     let remove: () -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("AttachmentChip")
+         HStack(spacing: 6) {
+             Image(systemName: symbol)
+                 .icon(.inline, .secondary)
+@@ -90,6 +92,7 @@ private struct RemoveBadge: View {
+     let action: () -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("RemoveBadge")
+         Button(action: action) {
+             Image(systemName: "xmark")
+                 .icon(.inline, .primary)
+@@ -116,6 +119,7 @@ struct StashMenu: View, Equatable {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("StashMenu")
+         if !prompts.isEmpty {
+             let conversation = store.conversation
+             let label = prompts.count.counted("stashed prompt")
+diff --git a/macos/Sources/Features/Conversation/ComposerCommands.swift b/macos/Sources/Features/Conversation/ComposerCommands.swift
+index 00d8cc9e7..78ea08fa8 100644
+--- a/macos/Sources/Features/Conversation/ComposerCommands.swift
++++ b/macos/Sources/Features/Conversation/ComposerCommands.swift
+@@ -6,6 +6,7 @@ struct ComposerCommands: ViewModifier {
+     @State private var owner = CommandOwner()
+ 
+     func body(content: Content) -> some View {
++        let _ = Diag.body("ComposerCommands")
+         content
+             .onAppear { register() }
+             .onDisappear { store.commands.unregister(owner: owner) }
+@@ -66,6 +67,7 @@ struct ModelPickerJumpCommands: ViewModifier {
+     @State private var owner = CommandOwner()
+ 
+     func body(content: Content) -> some View {
++        let _ = Diag.body("ModelPickerJumpCommands")
+         content
+             .onAppear { register() }
+             .onChange(of: models.map(\.key)) { register() }
+diff --git a/macos/Sources/Features/Conversation/ComposerControls.swift b/macos/Sources/Features/Conversation/ComposerControls.swift
+index 15f9645fc..4c7a2992a 100644
+--- a/macos/Sources/Features/Conversation/ComposerControls.swift
++++ b/macos/Sources/Features/Conversation/ComposerControls.swift
+@@ -11,6 +11,7 @@ struct ComposerControls: View {
+     let send: () -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("ComposerControls")
+         let conversation = store.conversation
+         let settings = store.composerSettings
+         let title = modelTitle
+@@ -115,6 +116,7 @@ struct ComposerIconButton: View {
+     @State private var hovering = false
+ 
+     var body: some View {
++        let _ = Diag.body("ComposerIconButton")
+         Button(action: action) {
+             Image(systemName: symbol)
+                 .icon(.control, .primary)
+@@ -135,6 +137,7 @@ struct ComposerChip: View {
+     var hovering = false
+ 
+     var body: some View {
++        let _ = Diag.body("ComposerChip")
+         HStack(spacing: 5) {
+             if let symbol {
+                 Image(systemName: symbol)
+@@ -165,6 +168,7 @@ private struct RoundActionButton: View {
+     let action: () -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("RoundActionButton")
+         Button(action: action) {
+             HStack(spacing: 5) {
+                 Image(systemName: symbol)
+@@ -200,6 +204,7 @@ private struct ModelPickerButton: View, Equatable {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("ModelPickerButton")
+         let conversation = store.conversation
+         Button {
+             conversation.modelPickerPresented.toggle()
+@@ -240,6 +245,7 @@ struct ModelPickerPanel: View {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("ModelPickerPanel")
+         let conversation = store.conversation
+         let configured = conversation.models.filter(\.configured)
+         let hiddenCount = configured.filter(conversation.isHidden).count
+@@ -452,6 +458,7 @@ private struct AddProviderRow: View {
+     @State private var hovering = false
+ 
+     var body: some View {
++        let _ = Diag.body("AddProviderRow")
+         Button(action: action) {
+             HStack(spacing: 8) {
+                 Image(systemName: "plus")
+@@ -493,6 +500,7 @@ private struct ModelRow: View {
+     @State private var hovering = false
+ 
+     var body: some View {
++        let _ = Diag.body("ModelRow")
+         HStack(spacing: 8) {
+             Button(action: select) {
+                 HStack(spacing: 8) {
+@@ -572,6 +580,7 @@ struct ThinkingMenu: View, Equatable {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("ThinkingMenu")
+         if let fallback = levels.first {
+             let current = current ?? fallback
+             let title = Self.title(current)
+@@ -612,6 +621,7 @@ struct ServiceTierMenu: View, Equatable {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("ServiceTierMenu")
+         if !tiers.isEmpty {
+             let conversation = store.conversation
+             let title = current.map(Self.title) ?? "Standard"
+@@ -650,6 +660,7 @@ private struct ContextMeter: View {
+     @State private var hovering = false
+ 
+     var body: some View {
++        let _ = Diag.body("ContextMeter")
+         if let info = store.conversation.info, let context = info.context, context.window > 0 {
+             let fraction = min(Double(context.tokens) / Double(context.window), 1)
+             let percent = Int((fraction * 100).rounded())
+@@ -707,6 +718,7 @@ struct ThreadContextStrip: View {
+     let store: StudioStore
+ 
+     var body: some View {
++        let _ = Diag.body("ThreadContextStrip")
+         let conversation = store.conversation
+         if let thread = conversation.thread {
+             let row = store.inbox.thread(thread)
+@@ -768,6 +780,7 @@ struct WorkspaceMenu: View {
+     let worktree: Bool
+ 
+     var body: some View {
++        let _ = Diag.body("WorkspaceMenu")
+         let title = (worktree ? NewThreadWorkspace.worktree : .local).title
+         PickerChipButton(
+             title: title,
+@@ -792,6 +805,7 @@ private struct BranchNameField: View {
+     @Bindable var options: NewThreadOptions
+ 
+     var body: some View {
++        let _ = Diag.body("BranchNameField")
+         TextField("Branch name", text: $options.branch, prompt: Text("Branch name (automatic)").foregroundStyle(Theme.secondaryText))
+             .textFieldStyle(.plain)
+             .font(.system(size: 12.5))
+@@ -806,6 +820,7 @@ struct BaseBranchButton: View {
+     @State private var query = ""
+ 
+     var body: some View {
++        let _ = Diag.body("BaseBranchButton")
+         let options = store.conversation.newThread
+         let base = options.base ?? "default"
+         let loaded = store.conversation.branchRequest.flatMap { store.workspace.branches[$0] }
+diff --git a/macos/Sources/Features/Conversation/ComposerSuggestions.swift b/macos/Sources/Features/Conversation/ComposerSuggestions.swift
+index 49a70fe9b..04b0540d6 100644
+--- a/macos/Sources/Features/Conversation/ComposerSuggestions.swift
++++ b/macos/Sources/Features/Conversation/ComposerSuggestions.swift
+@@ -176,6 +176,7 @@ struct SuggestionList: View {
+     let accept: (ComposerSuggestion) -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("SuggestionList")
+         if suggestions.isEmpty {
+             Text(empty)
+                 .font(.system(size: 12.5))
+@@ -210,6 +211,7 @@ private struct SuggestionRow: View {
+     @State private var hovering = false
+ 
+     var body: some View {
++        let _ = Diag.body("SuggestionRow")
+         Button(action: action) {
+             HStack(spacing: 8) {
+                 Image(systemName: suggestion.symbol)
+diff --git a/macos/Sources/Features/Conversation/ComposerView.swift b/macos/Sources/Features/Conversation/ComposerView.swift
+index 56fd297d9..eefa5df37 100644
+--- a/macos/Sources/Features/Conversation/ComposerView.swift
++++ b/macos/Sources/Features/Conversation/ComposerView.swift
+@@ -13,6 +13,7 @@ struct ComposerView: View {
+     @State private var caret = 0
+ 
+     var body: some View {
++        let _ = Diag.body("ComposerView")
+         let conversation = store.conversation
+         let draft = conversation.composer(project: project)
+         let source = ComposerSuggestionSource(store: store)
+@@ -323,6 +324,7 @@ struct VimModeLabel: View {
+     let mode: VimMode
+ 
+     var body: some View {
++        let _ = Diag.body("VimModeLabel")
+         Text(mode.label)
+             .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+             .foregroundStyle(Theme.secondaryText)
+diff --git a/macos/Sources/Features/Conversation/ConversationView.swift b/macos/Sources/Features/Conversation/ConversationView.swift
+index a8f536287..5ac980695 100644
+--- a/macos/Sources/Features/Conversation/ConversationView.swift
++++ b/macos/Sources/Features/Conversation/ConversationView.swift
+@@ -7,6 +7,7 @@ struct ThreadView: View {
+     let leadingInset: CGFloat
+ 
+     var body: some View {
++        let _ = Diag.body("ThreadView")
+         ConversationColumn(store: store)
+             .frame(maxWidth: .infinity, maxHeight: .infinity)
+             .pane()
+@@ -45,6 +46,7 @@ private struct DraftHeading: View {
+     let store: StudioStore
+ 
+     var body: some View {
++        let _ = Diag.body("DraftHeading")
+         let project = store.inbox.project(store.inbox.currentProject)
+         VStack(spacing: 14) {
+             Text(project.map { "What should we build in \($0.name)?" } ?? "What should we build?")
+@@ -61,6 +63,7 @@ private struct ComposerDock: View {
+     let width: CGFloat
+ 
+     var body: some View {
++        let _ = Diag.body("ComposerDock")
+         let conversation = store.conversation
+         let drafting = !conversation.showsThread
+         VStack(spacing: 0) {
+@@ -70,9 +73,9 @@ private struct ComposerDock: View {
+             } else if let pending = conversation.pending {
+                 PendingCards(conversation: conversation, pending: pending)
+             }
+-            ComposerView(store: store)
++            Group { if Diag.off("composer") { Color.clear.frame(height: 78) } else { ComposerView(store: store) } }
+                 .focusRegionFrame(.composer, in: store.shell)
+-            ThreadContextStrip(store: store)
++            Group { if Diag.off("strip") { Color.clear.frame(height: 28) } else { ThreadContextStrip(store: store) } }
+                 .padding(.top, drafting ? 6 : 4)
+             if drafting {
+                 Spacer(minLength: 24)
+@@ -91,6 +94,7 @@ private struct PendingCards: View {
+     let pending: PendingStart
+ 
+     var body: some View {
++        let _ = Diag.body("PendingCards")
+         VStack(spacing: 0) {
+             if let setup = conversation.worktreeSetup[pending.draft], pending.failure == nil {
+                 WorktreeSetupCard(stages: setup.stages, done: setup.done, error: setup.error) {
+@@ -116,6 +120,7 @@ struct ProjectMenu: View {
+     let store: StudioStore
+ 
+     var body: some View {
++        let _ = Diag.body("ProjectMenu")
+         let inbox = store.inbox
+         let title = inbox.projectName(inbox.currentProject)
+         PickerChipButton(
+@@ -169,12 +174,13 @@ private struct ConversationColumn: View {
+     @State private var built: [String] = []
+ 
+     var body: some View {
++        let _ = Diag.body("ConversationColumn")
+         let settings = store.pages.settings
+         let width = settings?.chatWidth.maxWidth ?? ChatWidth.normal.maxWidth
+         let timelines = store.conversation.timelines
+         let shown = store.conversation.selectedID.flatMap { selected in timelines.first { $0.thread == selected }?.id }
+         ZStack {
+-            ForEach(timelines.filter { $0.id == shown || built.contains($0.id) }) { timeline in
++            ForEach(timelines.filter { $0.id == shown || (built.contains($0.id) && !Diag.off("parked")) }) { timeline in
+                 TimelineSlot(store: store, width: width, thread: timeline.thread, current: timeline.id == shown)
+                     .equatable()
+                     .zIndex(timeline.id == shown ? 1 : 0)
+@@ -191,7 +197,7 @@ private struct ConversationColumn: View {
+             }
+         }
+         .environment(\.timeFormat, settings?.timeFormat ?? .locale)
+-        .mask {
++        .columnMask {
+             VStack(spacing: 0) {
+                 Color.black
+                 LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+@@ -209,6 +215,7 @@ private struct LoadingPlaceholder: View {
+     let live: Bool
+ 
+     var body: some View {
++        let _ = Diag.body("LoadingPlaceholder")
+         if live, conversation.showsLoading {
+             VStack(spacing: 10) {
+                 LogoMark(style: .coin)
+@@ -252,6 +259,7 @@ private struct TimelineSlot: View, Equatable {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("TimelineSlot")
+         let parked = current ? nil : shown.last
+         TimelineScroll(store: store, width: width, thread: thread, current: current)
+             .frame(width: parked?.size.width, height: parked?.size.height)
+@@ -268,6 +276,7 @@ private struct TimelineSlot: View, Equatable {
+ 
+ private final class ScrollTracker {
+     var distance: CGFloat = 0
++    var note = ""
+     var top: UInt64?
+     var phase: ScrollPhase = .idle
+ 
+@@ -306,6 +315,7 @@ private struct TimelineScroll: View {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("TimelineScroll")
+         let conversation = store.conversation
+         ScrollView {
+             TimelineStack(store: store, thread: thread, current: current, width: width)
+@@ -314,7 +324,7 @@ private struct TimelineScroll: View {
+         .scrollPosition($position)
+         .defaultScrollAnchor(restoredTop == nil ? .bottom : nil, for: .initialOffset)
+         .defaultScrollAnchor((current ? conversation.followsEnd : conversation.cachedFollowsEnd(thread)) ? .bottom : nil, for: .sizeChanges)
+-        .scrollEdgeEffectStyle(.soft, for: .all)
++        .softEdge()
+         .onScrollPhaseChange { _, phase in
+             let wasUserDriven = tracker.userDriven
+             tracker.phase = phase
+@@ -325,10 +335,13 @@ private struct TimelineScroll: View {
+         .onScrollGeometryChange(for: CGFloat.self) { geometry in
+             let distance = max(geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY, 0)
+             tracker.distance = distance
++            tracker.note = "content \(Int(geometry.contentSize.width))x\(geometry.contentSize.height) container \(Int(geometry.containerSize.width))x\(geometry.containerSize.height) insets \(geometry.contentInsets.top)/\(geometry.contentInsets.bottom) offset \(geometry.contentOffset.y) visible \(geometry.visibleRect.minY)..\(geometry.visibleRect.maxY) raw \(geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY)"
++            if Diag.raw, thread == store.conversation.selectedID { let note = tracker.note, id = thread.suffix(4); MainActor.assumeIsolated { Diag.event("raw", "\(id) \(note)") } }
+             return distance
+         } action: { _, _ in
+             guard focused else { return }
+             let distance = tracker.distance
++            if thread == store.conversation.selectedID { Diag.scroll("distance \(distance) follows \(store.conversation.followsEnd) \(thread.suffix(4)) \(tracker.note)") }
+             store.shell.probe.scroll = ScrollProbe(thread: thread, distance: distance, top: ownScrollProbe?.top)
+             if tracker.userDriven {
+                 follow(distance < Self.followSlack)
+@@ -357,7 +370,7 @@ private struct TimelineScroll: View {
+         .onScrollTargetVisibilityChange(idType: UInt64.self, threshold: 0.3) { ids in
+             updateCurrentAnchor(visible: ids)
+         }
+-        .onChange(of: current ? timelineProbe : nil, initial: true) { _, probe in
++        .onChange(of: current && !Diag.off("probes") ? timelineProbe : nil, initial: true) { _, probe in
+             guard let probe else { return }
+             store.shell.probe.timeline = probe
+         }
+@@ -384,7 +397,7 @@ private struct TimelineScroll: View {
+             }
+         }
+         .overlay(alignment: .trailing) {
+-            if roomForMinimap {
++            if roomForMinimap, !Diag.off("minimap") {
+                 TimelineMinimap(anchors: current ? conversation.anchors : conversation.cachedAnchors(thread), current: currentAnchor) { anchor in
+                     follow(false)
+                     currentAnchor = anchor
+@@ -474,11 +487,12 @@ private struct TimelineStack: View, Equatable {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("TimelineStack")
+         let conversation = store.conversation
+         VStack(alignment: .leading, spacing: 22) {
+             LazyVStack(alignment: .leading, spacing: 22) {
+                 LoadingPlaceholder(conversation: conversation, live: current)
+-                ForEach(current ? conversation.rows : conversation.cachedRows(thread)) { row in
++                ForEach(Diag.off("rows") ? [] : current ? conversation.rows : conversation.cachedRows(thread)) { row in
+                     TimelineRowView(row: row, store: store)
+                         .equatable()
+                         .keyboardFocusRing(current && store.shell.region == .timeline && store.shell.timelineCursor == row.id, radius: 6, outset: 9)
+@@ -510,6 +524,7 @@ private struct TimelineMinimap: View, Equatable {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("TimelineMinimap")
+         if anchors.count >= 2 {
+             let index = current.flatMap { id in anchors.firstIndex { $0.id == id } }
+             let previous = (index ?? anchors.count) - 1
+@@ -552,6 +567,7 @@ private struct MinimapTick: View {
+     @State private var hovering = false
+ 
+     var body: some View {
++        let _ = Diag.body("MinimapTick")
+         Button(action: action) {
+             Capsule()
+                 .fill(current || hovering ? Color.primary.opacity(0.75) : Theme.chromeIcon.opacity(0.35))
+@@ -574,6 +590,7 @@ private struct MinimapStep: View {
+     let action: () -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("MinimapStep")
+         MessageActionButton(title, symbol: symbol, size: .inline, action: action)
+             .disabled(!enabled)
+             .opacity(enabled ? 1 : 0.35)
+@@ -585,6 +602,7 @@ private struct TimelineFooter: View {
+     let live: Bool
+ 
+     var body: some View {
++        let _ = Diag.body("TimelineFooter")
+         let conversation = store.conversation
+         VStack(alignment: .leading, spacing: 14) {
+             if live {
+@@ -620,6 +638,7 @@ private struct ScrollToEndPill: View {
+     @State private var hovering = false
+ 
+     var body: some View {
++        let _ = Diag.body("ScrollToEndPill")
+         Button(action: action) {
+             HStack(spacing: 6) {
+                 Image(systemName: "arrow.down")
+diff --git a/macos/Sources/Features/Conversation/ImageGalleryView.swift b/macos/Sources/Features/Conversation/ImageGalleryView.swift
+index c0c32269c..a7c904fb4 100644
+--- a/macos/Sources/Features/Conversation/ImageGalleryView.swift
++++ b/macos/Sources/Features/Conversation/ImageGalleryView.swift
+@@ -25,6 +25,7 @@ struct ThumbnailGrid: View {
+     let open: (Int) -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("ThumbnailGrid")
+         let columns = thumbnails.count == 1 ? 1 : 2
+         Grid(horizontalSpacing: 6, verticalSpacing: 6) {
+             ForEach(Array(stride(from: 0, to: thumbnails.count, by: columns)), id: \.self) { start in
+@@ -45,6 +46,7 @@ private struct ThumbnailTile: View {
+     @State private var hovering = false
+ 
+     var body: some View {
++        let _ = Diag.body("ThumbnailTile")
+         Button(action: action) {
+             Group {
+                 if let image = ThumbnailCache.image(thumbnail.data) {
+@@ -82,6 +84,7 @@ struct ImageGalleryView: View {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("ImageGalleryView")
+         let index = gallery.index
+         VStack(spacing: 0) {
+             ZStack {
+diff --git a/macos/Sources/Features/Conversation/MarkdownText.swift b/macos/Sources/Features/Conversation/MarkdownText.swift
+index b8678c7a7..7ce2d21b4 100644
+--- a/macos/Sources/Features/Conversation/MarkdownText.swift
++++ b/macos/Sources/Features/Conversation/MarkdownText.swift
+@@ -812,6 +812,7 @@ struct CodeBlockHeader: View, Equatable {
+     let code: String
+ 
+     var body: some View {
++        let _ = Diag.body("CodeBlockHeader")
+         HStack(spacing: 6) {
+             Text(language?.isEmpty == false ? language ?? "" : "text")
+                 .font(.system(size: 11.5))
+diff --git a/macos/Sources/Features/Conversation/MarkdownView.swift b/macos/Sources/Features/Conversation/MarkdownView.swift
+index f708446a6..58bfdcb7b 100644
+--- a/macos/Sources/Features/Conversation/MarkdownView.swift
++++ b/macos/Sources/Features/Conversation/MarkdownView.swift
+@@ -11,6 +11,7 @@ struct MarkdownView: View {
+     @State private var stream = MarkdownStream()
+ 
+     var body: some View {
++        let _ = Diag.body("MarkdownView")
+         let source = MarkdownSource(text: text, size: size, secondary: secondary)
+         MarkdownText(rendering: live ? stream.rendering(source) : MarkdownRenderer.rendering(source))
+             .frame(maxWidth: .infinity, alignment: .leading)
+@@ -23,6 +24,7 @@ struct CodeBlockView: View {
+     @State private var settled: CodeHighlight?
+ 
+     var body: some View {
++        let _ = Diag.body("CodeBlockView")
+         let key = HighlightKey(text: code, language: language, path: nil)
+         VStack(alignment: .leading, spacing: 0) {
+             CodeBlockHeader(language: language, code: code)
+@@ -70,6 +72,7 @@ struct CopyButton: View {
+     @State private var copies = 0
+ 
+     var body: some View {
++        let _ = Diag.body("CopyButton")
+         let copied = copies > 0
+         MessageActionButton(copied ? "Copied" : "Copy", symbol: copied ? "checkmark" : "doc.on.doc") {
+             Desktop.copy(text)
+@@ -100,6 +103,7 @@ struct MessageActionButton: View {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("MessageActionButton")
+         Button(action: action) {
+             Image(systemName: symbol)
+                 .contentTransition(.symbolEffect(.replace))
+diff --git a/macos/Sources/Features/Conversation/StartFailureCard.swift b/macos/Sources/Features/Conversation/StartFailureCard.swift
+index 2892837e3..241df0274 100644
+--- a/macos/Sources/Features/Conversation/StartFailureCard.swift
++++ b/macos/Sources/Features/Conversation/StartFailureCard.swift
+@@ -6,6 +6,7 @@ struct StartFailureCard: View {
+     let retry: () -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("StartFailureCard")
+         VStack(alignment: .leading, spacing: 8) {
+             HStack(spacing: 6) {
+                 Image(systemName: "exclamationmark.triangle.fill")
+diff --git a/macos/Sources/Features/Conversation/SubagentRows.swift b/macos/Sources/Features/Conversation/SubagentRows.swift
+index b415c8bb1..8022a80da 100644
+--- a/macos/Sources/Features/Conversation/SubagentRows.swift
++++ b/macos/Sources/Features/Conversation/SubagentRows.swift
+@@ -15,6 +15,7 @@ struct AgentSpawnRow: View {
+     private static let slack: Int64 = 2_000
+ 
+     var body: some View {
++        let _ = Diag.body("AgentSpawnRow")
+         if case .tool(_, let name, _, let summary, _, let state, _, _, _, let started, let ended) = entry.item.kind {
+             let members = members(started: started, ended: ended)
+             VStack(alignment: .leading, spacing: 2) {
+@@ -76,6 +77,7 @@ private struct SubagentMemberRow: View {
+     let agent: Subagent
+ 
+     var body: some View {
++        let _ = Diag.body("SubagentMemberRow")
+         HStack(spacing: 8) {
+             Circle()
+                 .fill(agent.running ? Theme.primary : Theme.secondaryText.opacity(0.5))
+diff --git a/macos/Sources/Features/Conversation/TimelineRows.swift b/macos/Sources/Features/Conversation/TimelineRows.swift
+index 090b230a0..c35e890e0 100644
+--- a/macos/Sources/Features/Conversation/TimelineRows.swift
++++ b/macos/Sources/Features/Conversation/TimelineRows.swift
+@@ -10,6 +10,7 @@ struct TimelineRowView: View, Equatable {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("TimelineRowView")
+         Group {
+             switch row {
+             case .entry(let entry, let hidesThinking):
+@@ -30,6 +31,7 @@ private struct SelectionOnHover: ViewModifier {
+     @State private var active = false
+ 
+     func body(content: Content) -> some View {
++        let _ = Diag.body("SelectionOnHover")
+         content
+             .environment(\.selectableText, active)
+             .onHover { inside in
+@@ -44,6 +46,7 @@ private struct SelectableTextModifier: ViewModifier {
+     @Environment(\.selectableText) private var selectable
+ 
+     func body(content: Content) -> some View {
++        let _ = Diag.body("SelectableTextModifier")
+         if selectable {
+             content.textSelection(.enabled)
+         } else {
+@@ -64,6 +67,7 @@ private struct TimelineEntryView: View {
+     let store: StudioStore
+ 
+     var body: some View {
++        let _ = Diag.body("TimelineEntryView")
+         let item = entry.item
+         switch item.kind {
+         case .user(let text, let images, let anchor, let thumbnails):
+@@ -94,6 +98,7 @@ struct OutgoingBubble: View {
+     let store: StudioStore
+ 
+     var body: some View {
++        let _ = Diag.body("OutgoingBubble")
+         UserBubble(
+             text: message.text, images: UInt32(message.shape.images.count), thumbnails: message.thumbnails,
+             createdAt: message.createdAt, anchor: nil, store: store
+@@ -112,6 +117,7 @@ private struct UserBubble: View {
+     @State private var expanded = false
+ 
+     var body: some View {
++        let _ = Diag.body("UserBubble")
+         VStack(alignment: .trailing, spacing: 4) {
+             if !thumbnails.isEmpty {
+                 ThumbnailGrid(thumbnails: thumbnails) { index in
+@@ -177,6 +183,7 @@ private struct BubbleFrameProbe: ViewModifier {
+     @State private var view = UUID()
+ 
+     func body(content: Content) -> some View {
++        let _ = Diag.body("BubbleFrameProbe")
+         if probe.drawn != nil {
+             content
+                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+@@ -196,6 +203,7 @@ private struct UserMessageEditButton: View {
+     let store: StudioStore
+ 
+     var body: some View {
++        let _ = Diag.body("UserMessageEditButton")
+         if !store.conversation.busy {
+             MessageActionButton("Edit from here", symbol: "arrow.uturn.backward") {
+                 store.conversation.editFromHere(entry: anchor)
+@@ -214,6 +222,7 @@ private struct TimestampText: View {
+     @Environment(\.timeFormat) private var timeFormat
+ 
+     var body: some View {
++        let _ = Diag.body("TimestampText")
+         let date = Date(timeIntervalSince1970: TimeInterval(millis) / 1_000)
+         Text(Self.format(date, timeFormat))
+             .font(.system(size: 11.5))
+@@ -249,6 +258,7 @@ private struct AssistantMessage: View {
+     @State private var hovering = false
+ 
+     var body: some View {
++        let _ = Diag.body("AssistantMessage")
+         VStack(alignment: .leading, spacing: 12) {
+             ForEach(blocks.indices, id: \.self) { index in
+                 let live = streaming && index == blocks.count - 1
+@@ -315,6 +325,7 @@ private struct HoverActions<Actions: View>: ViewModifier {
+     static var height: CGFloat { 24 }
+ 
+     func body(content: Content) -> some View {
++        let _ = Diag.body("HoverActions")
+         content
+             .padding(.bottom, Self.height)
+             .contentShape(Rectangle())
+@@ -351,6 +362,7 @@ private struct ThinkingBlock: View {
+     @State private var hovering = false
+ 
+     var body: some View {
++        let _ = Diag.body("ThinkingBlock")
+         VStack(alignment: .leading, spacing: 8) {
+             Button {
+                 expanded.toggle()
+@@ -399,6 +411,7 @@ private struct ToolGroupView: View {
+     private static let visible = 6
+ 
+     var body: some View {
++        let _ = Diag.body("ToolGroupView")
+         let hidden = showsAll ? 0 : max(entries.count - Self.visible, 0)
+         VStack(alignment: .leading, spacing: 0) {
+             if hidden > 0 {
+@@ -438,6 +451,7 @@ private struct ToolRow: View {
+     @State private var hovering = false
+ 
+     var body: some View {
++        let _ = Diag.body("ToolRow")
+         if case .tool(let call, let name, let kind, let summary, let arguments, let state, let output, let images, let change, _, _) = entry.item.kind {
+             VStack(alignment: .leading, spacing: 4) {
+                 Button {
+@@ -521,6 +535,7 @@ private struct ToolImages: View {
+     let store: StudioStore
+ 
+     var body: some View {
++        let _ = Diag.body("ToolImages")
+         let shown = images.enumerated().compactMap { index, image -> (block: Int, thumbnail: ImageThumbnail)? in
+             if case .shown(let thumbnail) = image { (block: index, thumbnail: thumbnail) } else { nil }
+         }
+@@ -555,6 +570,7 @@ private struct ToolStateGlyph: View {
+     let state: ToolState
+ 
+     var body: some View {
++        let _ = Diag.body("ToolStateGlyph")
+         switch state {
+         case .pending:
+             glyph("clock", Theme.secondaryText, "Pending")
+@@ -636,6 +652,7 @@ private struct ToolOutput: View {
+     private static let limit = 24_000
+ 
+     var body: some View {
++        let _ = Diag.body("ToolOutput")
+         ScrollView([.vertical, .horizontal]) {
+             Text(rendered)
+                 .foregroundStyle(Theme.codeText)
+@@ -705,6 +722,7 @@ private struct TurnFoldRow: View {
+     @State private var hovering = false
+ 
+     var body: some View {
++        let _ = Diag.body("TurnFoldRow")
+         if case .turnSummary(_, let duration, let tools, let newest) = entry.item.kind {
+             HStack(spacing: 8) {
+                 fold(duration: duration, tools: tools)
+@@ -760,6 +778,7 @@ struct DiffStat: View {
+     let deletions: UInt32
+ 
+     var body: some View {
++        let _ = Diag.body("DiffStat")
+         HStack(spacing: 4) {
+             Text("+\(additions)").foregroundStyle(Theme.diffAdded)
+             Text("−\(deletions)").foregroundStyle(Theme.diffRemoved)
+@@ -773,6 +792,7 @@ private struct ChangedFilesCard: View {
+     let openDiff: (String) -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("ChangedFilesCard")
+         VStack(alignment: .leading, spacing: 0) {
+             HStack(spacing: 8) {
+                 Text("\(files.count.counted("file")) changed")
+@@ -800,6 +820,7 @@ private struct ChangedFileRow: View {
+     @State private var hovering = false
+ 
+     var body: some View {
++        let _ = Diag.body("ChangedFileRow")
+         Button(action: open) { content }
+             .buttonStyle(.plain)
+             .onHover { hovering = $0 }
+@@ -839,6 +860,7 @@ private struct NoticeRow: View {
+     let text: String
+ 
+     var body: some View {
++        let _ = Diag.body("NoticeRow")
+         HStack(alignment: .firstTextBaseline, spacing: 8) {
+             Image(systemName: level.symbol)
+                 .icon(.inline)
+@@ -857,6 +879,7 @@ private struct RunReportRow: View {
+     let text: String
+ 
+     var body: some View {
++        let _ = Diag.body("RunReportRow")
+         HStack(alignment: .firstTextBaseline, spacing: 8) {
+             Image(systemName: NoticeLevel.warning.symbol)
+                 .icon(.inline)
+@@ -879,6 +902,7 @@ private struct CompactionDivider: View {
+     @State private var expanded = false
+ 
+     var body: some View {
++        let _ = Diag.body("CompactionDivider")
+         VStack(alignment: .leading, spacing: 10) {
+             Button {
+                 expanded.toggle()
+@@ -909,6 +933,7 @@ struct WorkingRow: View {
+     var probe: RenderProbe?
+ 
+     var body: some View {
++        let _ = Diag.body("WorkingRow")
+         HStack(spacing: 8) {
+             LogoMark()
+                 .frame(width: 16, height: 16)
+@@ -958,6 +983,7 @@ struct QueuedBubble: View {
+     let store: StudioStore
+ 
+     var body: some View {
++        let _ = Diag.body("QueuedBubble")
+         VStack(alignment: .trailing, spacing: 4) {
+             Text(message.text)
+                 .font(.system(size: 13.5))
+diff --git a/macos/Sources/Features/Conversation/WorktreeSetupCard.swift b/macos/Sources/Features/Conversation/WorktreeSetupCard.swift
+index b9317754e..19bca9c99 100644
+--- a/macos/Sources/Features/Conversation/WorktreeSetupCard.swift
++++ b/macos/Sources/Features/Conversation/WorktreeSetupCard.swift
+@@ -9,6 +9,7 @@ struct WorktreeSetupCard: View {
+     let workLocally: () -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("WorktreeSetupCard")
+         VStack(alignment: .leading, spacing: 8) {
+             HStack(spacing: 6) {
+                 Image(systemName: "arrow.triangle.branch")
+@@ -60,6 +61,7 @@ private struct StageRow: View {
+     let stage: SetupStage
+ 
+     var body: some View {
++        let _ = Diag.body("StageRow")
+         let look = stage.state.look
+         HStack(spacing: 8) {
+             Group {
+diff --git a/macos/Sources/Features/Pages/ArchivePage.swift b/macos/Sources/Features/Pages/ArchivePage.swift
+index 3a796080d..c8e0db215 100644
+--- a/macos/Sources/Features/Pages/ArchivePage.swift
++++ b/macos/Sources/Features/Pages/ArchivePage.swift
+@@ -11,6 +11,7 @@ struct ArchivePage: View {
+     private var pages: PagesStore { store.pages }
+ 
+     var body: some View {
++        let _ = Diag.body("ArchivePage")
+         content
+             .pageHeader {
+                 if !embedded {
+@@ -81,6 +82,7 @@ private struct ArchiveRow: View {
+     let delete: () -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("ArchiveRow")
+         HStack(spacing: 10) {
+             VStack(alignment: .leading, spacing: 2) {
+                 Text(thread.title.threadTitle)
+diff --git a/macos/Sources/Features/Pages/Dashboard/DashboardViews.swift b/macos/Sources/Features/Pages/Dashboard/DashboardViews.swift
+index 04b6cb743..8d0725909 100644
+--- a/macos/Sources/Features/Pages/Dashboard/DashboardViews.swift
++++ b/macos/Sources/Features/Pages/Dashboard/DashboardViews.swift
+@@ -9,6 +9,7 @@ struct DashboardTab<Leading: View>: View {
+     @ViewBuilder var leading: Leading
+ 
+     var body: some View {
++        let _ = Diag.body("DashboardTab")
+         Button(action: select) {
+             HStack(spacing: 7) {
+                 leading
+@@ -53,6 +54,7 @@ private struct DashboardButtonBody: View {
+     @Environment(\.isEnabled) private var enabled
+ 
+     var body: some View {
++        let _ = Diag.body("DashboardButtonBody")
+         configuration.label
+             .font(.system(size: 13, weight: .medium))
+             .foregroundStyle(enabled ? Theme.text : Theme.secondaryText)
+@@ -79,6 +81,7 @@ struct DashboardHero: View {
+     let hint: String
+ 
+     var body: some View {
++        let _ = Diag.body("DashboardHero")
+         VStack(alignment: .leading, spacing: 4) {
+             Text(label)
+                 .font(.system(size: 13))
+@@ -119,6 +122,7 @@ struct DashboardFigureRow: View {
+     let figures: [DashboardFigure]
+ 
+     var body: some View {
++        let _ = Diag.body("DashboardFigureRow")
+         HStack(alignment: .top, spacing: 0) {
+             ForEach(figures, id: \.label) { figure in
+                 DashboardFigureView(figure: figure)
+@@ -133,6 +137,7 @@ private struct DashboardFigureView: View {
+     let figure: DashboardFigure
+ 
+     var body: some View {
++        let _ = Diag.body("DashboardFigureView")
+         VStack(alignment: .leading, spacing: 6) {
+             Text(figure.label)
+                 .font(.system(size: 13))
+@@ -182,6 +187,7 @@ struct DashboardSparkline: View {
+     let label: String
+ 
+     var body: some View {
++        let _ = Diag.body("DashboardSparkline")
+         let peak = values.max() ?? 0
+         Chart(Array(values.enumerated()), id: \.offset) { point in
+             AreaMark(x: .value("Time", point.offset), y: .value("Value", point.element))
+diff --git a/macos/Sources/Features/Pages/Dashboard/TokenHistoryViews.swift b/macos/Sources/Features/Pages/Dashboard/TokenHistoryViews.swift
+index 2f79077df..21d43c80e 100644
+--- a/macos/Sources/Features/Pages/Dashboard/TokenHistoryViews.swift
++++ b/macos/Sources/Features/Pages/Dashboard/TokenHistoryViews.swift
+@@ -8,6 +8,7 @@ struct TokenSummary: View {
+     var titled = true
+ 
+     var body: some View {
++        let _ = Diag.body("TokenSummary")
+         VStack(alignment: .leading, spacing: 0) {
+             if titled {
+                 Text(Self.since(tokens))
+@@ -80,6 +81,7 @@ struct DailyHeatmap: View {
+     @State private var hovered: Int?
+ 
+     var body: some View {
++        let _ = Diag.body("DailyHeatmap")
+         let layout = HeatmapLayout(values: values, lastDay: lastDay, width: width)
+         VStack(alignment: .leading, spacing: 10) {
+             HeatmapGrid(
+@@ -224,6 +226,7 @@ private struct HeatmapGrid: View, Equatable {
+     let label: Color
+ 
+     var body: some View {
++        let _ = Diag.body("HeatmapGrid")
+         Canvas { context, size in
+             for month in layout.months {
+                 let text = context.resolve(Text(month.title).font(.system(size: 11)).foregroundStyle(label))
+diff --git a/macos/Sources/Features/Pages/Local/LocalDashboardPage.swift b/macos/Sources/Features/Pages/Local/LocalDashboardPage.swift
+index e7a248492..fd0025de7 100644
+--- a/macos/Sources/Features/Pages/Local/LocalDashboardPage.swift
++++ b/macos/Sources/Features/Pages/Local/LocalDashboardPage.swift
+@@ -29,6 +29,7 @@ struct LocalPage: View {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("LocalPage")
+         ScrollView {
+             content
+                 .padding(.horizontal, 40)
+@@ -147,6 +148,7 @@ struct MachineDot: View {
+     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
+ 
+     var body: some View {
++        let _ = Diag.body("MachineDot")
+         if differentiate {
+             Image(systemName: symbol)
+                 .icon(.inline, .primary)
+@@ -182,6 +184,7 @@ private struct LocalMachineTabs: View {
+     let select: (String) -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("LocalMachineTabs")
+         ScrollView(.horizontal) {
+             HStack(spacing: 6) {
+                 ForEach(controllers, id: \.url) { controller in
+@@ -203,6 +206,7 @@ private struct LocalOfflineMachine: View {
+     let controller: LocalController
+ 
+     var body: some View {
++        let _ = Diag.body("LocalOfflineMachine")
+         VStack(spacing: 10) {
+             Image(systemName: "xmark")
+                 .icon(.toolbar, .primary)
+@@ -227,6 +231,7 @@ struct LocalElsewhereLink: View {
+     let select: (String) -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("LocalElsewhereLink")
+         if let elsewhere {
+             Button("Show \(elsewhere.name)") { select(elsewhere.url) }
+                 .buttonStyle(.link)
+@@ -249,6 +254,7 @@ private struct LocalMachineDashboard: View {
+     private var column: CGFloat { max(160, width / 3) }
+ 
+     var body: some View {
++        let _ = Diag.body("LocalMachineDashboard")
+         VStack(alignment: .leading, spacing: 0) {
+             HStack(alignment: .top, spacing: 0) {
+                 VStack(alignment: .leading, spacing: 0) {
+@@ -486,6 +492,7 @@ private struct LocalSwitchModelSheet: View {
+     private var recipe: String? { choice ?? controller.ready.first?.id }
+ 
+     var body: some View {
++        let _ = Diag.body("LocalSwitchModelSheet")
+         VStack(alignment: .leading, spacing: 14) {
+             Text(replacing ? "Switch the model on \(controller.name)" : "Load a model on \(controller.name)")
+                 .font(.system(size: 15, weight: .semibold))
+diff --git a/macos/Sources/Features/Pages/Local/LocalEngineMachine.swift b/macos/Sources/Features/Pages/Local/LocalEngineMachine.swift
+index 788e4ff28..9c862cbab 100644
+--- a/macos/Sources/Features/Pages/Local/LocalEngineMachine.swift
++++ b/macos/Sources/Features/Pages/Local/LocalEngineMachine.swift
+@@ -7,6 +7,7 @@ struct LocalEngineMachine: View {
+     let addController: () -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("LocalEngineMachine")
+         VStack(alignment: .leading, spacing: 0) {
+             VStack(alignment: .leading, spacing: 5) {
+                 Text(controller.headline)
+@@ -54,6 +55,7 @@ private struct LocalEngineRow: View {
+     let endpoint: LocalEndpoint
+ 
+     var body: some View {
++        let _ = Diag.body("LocalEngineRow")
+         VStack(alignment: .leading, spacing: 4) {
+             HStack(spacing: 8) {
+                 MachineDot(status: presentation.status)
+diff --git a/macos/Sources/Features/Pages/Local/LocalFleetSections.swift b/macos/Sources/Features/Pages/Local/LocalFleetSections.swift
+index 955f2d8bf..89d6d3210 100644
+--- a/macos/Sources/Features/Pages/Local/LocalFleetSections.swift
++++ b/macos/Sources/Features/Pages/Local/LocalFleetSections.swift
+@@ -6,6 +6,7 @@ struct LocalPolling: ViewModifier {
+     let pages: PagesStore
+ 
+     func body(content: Content) -> some View {
++        let _ = Diag.body("LocalPolling")
+         content.task {
+             while !Task.isCancelled {
+                 pages.refreshLocal()
+@@ -45,6 +46,7 @@ struct LocalFleetSections: View {
+     private var snapshot: LocalSnapshot? { pages.local }
+ 
+     var body: some View {
++        let _ = Diag.body("LocalFleetSections")
+         if let error = errorText {
+             Section {
+                 Label {
+@@ -136,6 +138,7 @@ private struct StatusDot: View {
+     let help: String
+ 
+     var body: some View {
++        let _ = Diag.body("StatusDot")
+         Circle()
+             .fill(color)
+             .frame(width: 7, height: 7)
+@@ -153,6 +156,7 @@ private struct MachineRow: View {
+     @State private var hovering = false
+ 
+     var body: some View {
++        let _ = Diag.body("MachineRow")
+         DisclosureGroup(isExpanded: Binding(get: { ui.open && controller.reachable }, set: { ui.open = $0 })) {
+             MachineDetails(controller: controller, pages: pages, models: models, ui: $ui)
+         } label: {
+@@ -249,6 +253,7 @@ private struct MemoryBar: View {
+     let hardware: LocalHardware
+ 
+     var body: some View {
++        let _ = Diag.body("MemoryBar")
+         VStack(alignment: .trailing, spacing: 4) {
+             GeometryReader { proxy in
+                 ZStack(alignment: .leading) {
+@@ -279,6 +284,7 @@ private struct MachineDetails: View {
+     @Binding var ui: MachineUI
+ 
+     var body: some View {
++        let _ = Diag.body("MachineDetails")
+         VStack(alignment: .leading, spacing: 10) {
+             Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 2) {
+                 GridRow {
+@@ -356,6 +362,7 @@ private struct EndpointRow: View {
+     @Binding var ui: MachineUI
+ 
+     var body: some View {
++        let _ = Diag.body("EndpointRow")
+         HStack(spacing: 8) {
+             StatusDot(color: presentation.color, help: presentation.help)
+             Text(endpoint.modelList)
+@@ -436,6 +443,7 @@ private struct ModelLoader: View {
+     private var loading: Bool { pages.isPending(.load(controller.target)) }
+ 
+     var body: some View {
++        let _ = Diag.body("ModelLoader")
+         if controller.recipes.isEmpty {
+             Text(pages.local?.registry == nil ? "Reading the registry…" : "The registry has no recipes for this hardware yet.")
+                 .font(.system(size: 11.5))
+@@ -516,6 +524,7 @@ private struct TailnetRow: View {
+     let pages: PagesStore
+ 
+     var body: some View {
++        let _ = Diag.body("TailnetRow")
+         HStack(spacing: 10) {
+             StatusDot(color: Theme.input, help: "Not connected")
+             VStack(alignment: .leading, spacing: 2) {
+@@ -545,6 +554,7 @@ struct LocalUsageSection: View {
+     let usage: LocalUsage?
+ 
+     var body: some View {
++        let _ = Diag.body("LocalUsageSection")
+         Section {
+             if let usage {
+                 Grid(alignment: .leading, horizontalSpacing: 28, verticalSpacing: 2) {
+@@ -634,6 +644,7 @@ struct DailyBars: View {
+     let days: [UsageDay]
+ 
+     var body: some View {
++        let _ = Diag.body("DailyBars")
+         Chart(points, id: \.date) { point in
+             BarMark(
+                 x: .value("Day", point.date, unit: .day),
+diff --git a/macos/Sources/Features/Pages/Local/LocalRegistry.swift b/macos/Sources/Features/Pages/Local/LocalRegistry.swift
+index d31bd6db1..3b075b969 100644
+--- a/macos/Sources/Features/Pages/Local/LocalRegistry.swift
++++ b/macos/Sources/Features/Pages/Local/LocalRegistry.swift
+@@ -16,6 +16,7 @@ struct LocalRegistrySection: View {
+     private var reachable: [LocalController] { (pages.local?.controllers ?? []).filter(\.controllerAnswers) }
+ 
+     var body: some View {
++        let _ = Diag.body("LocalRegistrySection")
+         Section {
+             if reachable.count > 1 {
+                 Picker("Machine", selection: Binding(get: { machine }, set: { load(controller: $0, all: allHardware) })) {
+@@ -161,6 +162,7 @@ private struct VariantRow: View {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("VariantRow")
+         HStack(spacing: 8) {
+             Image(systemName: variant.fits ? "checkmark" : "xmark")
+                 .icon(.inline)
+@@ -194,6 +196,7 @@ private struct RecordView: View {
+     @State private var copied = false
+ 
+     var body: some View {
++        let _ = Diag.body("RecordView")
+         if let record {
+             VStack(alignment: .leading, spacing: 8) {
+                 if let command = record.command {
+@@ -268,6 +271,7 @@ struct SharePanel: View {
+     private var creating: Bool { pages.isPending(.share(controller, port)) }
+ 
+     var body: some View {
++        let _ = Diag.body("SharePanel")
+         VStack(alignment: .leading, spacing: 8) {
+             if let share {
+                 if let url = share.pullRequestUrl.flatMap(URL.init(string:)) {
+diff --git a/macos/Sources/Features/Pages/Local/OptimizeControls.swift b/macos/Sources/Features/Pages/Local/OptimizeControls.swift
+index 66d6d8ae2..f5dc84455 100644
+--- a/macos/Sources/Features/Pages/Local/OptimizeControls.swift
++++ b/macos/Sources/Features/Pages/Local/OptimizeControls.swift
+@@ -52,6 +52,7 @@ struct OptimizeButton: View {
+     @State private var asking = false
+ 
+     var body: some View {
++        let _ = Diag.body("OptimizeButton")
+         let availability = pages.optimizer(controller, endpoint)
+         let title = busy ? "Optimizing…" : "Optimize…"
+         Button { asking = true } label: {
+@@ -86,6 +87,7 @@ private struct OptimizeSheet: View {
+     @Environment(\.dismiss) private var dismiss
+ 
+     var body: some View {
++        let _ = Diag.body("OptimizeSheet")
+         VStack(alignment: .leading, spacing: 14) {
+             Text("Optimize \(endpoint.models.first ?? "the engine") on \(controller.name)")
+                 .font(.system(size: 15, weight: .semibold))
+@@ -131,6 +133,7 @@ struct OptimizerResultRow: View {
+     let pages: PagesStore
+ 
+     var body: some View {
++        let _ = Diag.body("OptimizerResultRow")
+         HStack(spacing: 8) {
+             Text(run.outcome?.summary ?? "The optimizer is measuring this engine.")
+                 .font(.system(size: 11.5))
+diff --git a/macos/Sources/Features/Pages/PageChrome.swift b/macos/Sources/Features/Pages/PageChrome.swift
+index bc579b57e..2e80f8e58 100644
+--- a/macos/Sources/Features/Pages/PageChrome.swift
++++ b/macos/Sources/Features/Pages/PageChrome.swift
+@@ -14,6 +14,7 @@ struct PageHeader<Trailing: View>: View {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("PageHeader")
+         HStack(spacing: 10) {
+             Text(title)
+                 .font(.system(size: 13, weight: .semibold))
+@@ -64,6 +65,7 @@ struct PageEmptyState: View {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("PageEmptyState")
+         VStack(spacing: 8) {
+             if let symbol {
+                 Image(systemName: symbol)
+diff --git a/macos/Sources/Features/Pages/PullRequestsPage.swift b/macos/Sources/Features/Pages/PullRequestsPage.swift
+index 8f00bc84a..5aae79dc5 100644
+--- a/macos/Sources/Features/Pages/PullRequestsPage.swift
++++ b/macos/Sources/Features/Pages/PullRequestsPage.swift
+@@ -13,6 +13,7 @@ struct PullRequestsPage: View {
+     private var pages: PagesStore { store.pages }
+ 
+     var body: some View {
++        let _ = Diag.body("PullRequestsPage")
+         content
+             .pageHeader {
+                 PageHeader("Pull Requests", leadingInset: leadingInset) {
+@@ -153,6 +154,7 @@ private struct PullRow: View {
+     @State private var hovering = false
+ 
+     var body: some View {
++        let _ = Diag.body("PullRow")
+         Button(action: select) {
+             HStack(alignment: .top, spacing: 8) {
+                 PullStateGlyph(state: pull.state)
+@@ -209,6 +211,7 @@ private struct PullDetailView: View {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("PullDetailView")
+         VStack(alignment: .leading, spacing: 0) {
+             header
+                 .padding(.horizontal, 20)
+@@ -303,6 +306,7 @@ private struct PullSummary: View {
+     let detail: PullRequestDetail
+ 
+     var body: some View {
++        let _ = Diag.body("PullSummary")
+         ScrollView {
+             VStack(alignment: .leading, spacing: 16) {
+                 if detail.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+@@ -361,6 +365,7 @@ private struct PullComment: View {
+     let comment: PrComment
+ 
+     var body: some View {
++        let _ = Diag.body("PullComment")
+         VStack(alignment: .leading, spacing: 6) {
+             HStack(spacing: 6) {
+                 Text(comment.author.isEmpty ? "Someone" : comment.author)
+@@ -391,6 +396,7 @@ private struct PullTimeline: View {
+     let detail: PullRequestDetail
+ 
+     var body: some View {
++        let _ = Diag.body("PullTimeline")
+         ScrollView {
+             LazyVStack(alignment: .leading, spacing: 0) {
+                 ForEach(Array(detail.timeline.enumerated()), id: \.offset) { index, event in
+@@ -477,6 +483,7 @@ private struct PullChecks: View {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("PullChecks")
+         if checks.isEmpty {
+             PageEmptyState(symbol: "checkmark", title: "No checks", message: "This pull request has no status checks or check runs.")
+         } else {
+diff --git a/macos/Sources/Features/Pages/Settings/AppearanceSettings.swift b/macos/Sources/Features/Pages/Settings/AppearanceSettings.swift
+index 5c381e0f3..d29cc54d8 100644
+--- a/macos/Sources/Features/Pages/Settings/AppearanceSettings.swift
++++ b/macos/Sources/Features/Pages/Settings/AppearanceSettings.swift
+@@ -6,6 +6,7 @@ struct AppearanceSettings: View {
+     let pages: PagesStore
+ 
+     var body: some View {
++        let _ = Diag.body("AppearanceSettings")
+         SettingsLoaded(pages: pages) { settings in
+             AppearanceForm(settings: settings, pages: pages)
+         }
+@@ -20,6 +21,7 @@ private struct AppearanceForm: View {
+     private var bind: SettingsBinder { SettingsBinder(settings: settings, pages: pages) }
+ 
+     var body: some View {
++        let _ = Diag.body("AppearanceForm")
+         SettingsForm {
+             SettingsSection(.theme) {
+                 SettingRow(.colorScheme) {
+@@ -130,6 +132,7 @@ private struct PercentSlider: View {
+     @State private var draft: Double?
+ 
+     var body: some View {
++        let _ = Diag.body("PercentSlider")
+         HStack(spacing: 10) {
+             Slider(value: Binding(get: { shown }, set: { draft = $0 }), in: range, step: step) { editing in
+                 guard !editing, let committed = draft else { return }
+@@ -165,6 +168,7 @@ private struct SchemeTile: View {
+     let action: () -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("SchemeTile")
+         Button(action: action) {
+             VStack(spacing: 7) {
+                 thumbnail
+@@ -225,6 +229,7 @@ private struct AppearanceMiniature: NSViewRepresentable {
+ 
+ private struct MiniatureWindow: View {
+     var body: some View {
++        let _ = Diag.body("MiniatureWindow")
+         HStack(spacing: 0) {
+             VStack(alignment: .leading, spacing: 4) {
+                 ForEach(0..<4, id: \.self) { index in
+@@ -265,6 +270,7 @@ private struct FontRow: View {
+     let families: [String]
+ 
+     var body: some View {
++        let _ = Diag.body("FontRow")
+         LabeledContent(title) {
+             HStack(spacing: 8) {
+                 Picker(title, selection: $family) {
+diff --git a/macos/Sources/Features/Pages/Settings/DistillSettings.swift b/macos/Sources/Features/Pages/Settings/DistillSettings.swift
+index 21a2a4fe6..18adeadaa 100644
+--- a/macos/Sources/Features/Pages/Settings/DistillSettings.swift
++++ b/macos/Sources/Features/Pages/Settings/DistillSettings.swift
+@@ -43,6 +43,7 @@ struct DistillRow: View {
+     let forget: () -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("DistillRow")
+         VStack(alignment: .leading, spacing: 4) {
+             HStack(alignment: .firstTextBaseline, spacing: 8) {
+                 VStack(alignment: .leading, spacing: 2) {
+@@ -113,6 +114,7 @@ struct DistillSheet: View {
+     @Environment(\.dismiss) private var dismiss
+ 
+     var body: some View {
++        let _ = Diag.body("DistillSheet")
+         VStack(alignment: .leading, spacing: 14) {
+             Text("Distill a skill for \(student.name)")
+                 .font(.system(size: 15, weight: .semibold))
+diff --git a/macos/Sources/Features/Pages/Settings/EndpointSheet.swift b/macos/Sources/Features/Pages/Settings/EndpointSheet.swift
+index 9cbdc6745..2f2ed7fda 100644
+--- a/macos/Sources/Features/Pages/Settings/EndpointSheet.swift
++++ b/macos/Sources/Features/Pages/Settings/EndpointSheet.swift
+@@ -57,6 +57,7 @@ struct EndpointSheet: View {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("EndpointSheet")
+         VStack(spacing: 0) {
+             Text(editing.map { "Edit \($0.name)" } ?? "Add Endpoint")
+                 .font(.headline)
+diff --git a/macos/Sources/Features/Pages/Settings/GeneralSettings.swift b/macos/Sources/Features/Pages/Settings/GeneralSettings.swift
+index 7abf046dd..fc7aaa134 100644
+--- a/macos/Sources/Features/Pages/Settings/GeneralSettings.swift
++++ b/macos/Sources/Features/Pages/Settings/GeneralSettings.swift
+@@ -6,6 +6,7 @@ struct GeneralSettings: View {
+     let store: StudioStore
+ 
+     var body: some View {
++        let _ = Diag.body("GeneralSettings")
+         SettingsLoaded(pages: store.pages) { settings in
+             GeneralSettingsForm(settings: settings, store: store)
+         }
+@@ -20,6 +21,7 @@ private struct GeneralSettingsForm: View {
+     private var pages: PagesStore { store.pages }
+ 
+     var body: some View {
++        let _ = Diag.body("GeneralSettingsForm")
+         SettingsForm {
+             projectDefaults
+             organization
+@@ -295,6 +297,7 @@ struct DataFolderRow: View {
+     let title: String
+ 
+     var body: some View {
++        let _ = Diag.body("DataFolderRow")
+         LabeledContent(title) {
+             HStack {
+                 Text(StudioPaths.dataDirectory.path(percentEncoded: false))
+@@ -312,6 +315,7 @@ struct SettingsLoaded<Content: View>: View {
+     @ViewBuilder let content: (LocalStudioKit.Settings) -> Content
+ 
+     var body: some View {
++        let _ = Diag.body("SettingsLoaded")
+         if let settings = pages.settings {
+             content(settings)
+         } else {
+@@ -322,6 +326,7 @@ struct SettingsLoaded<Content: View>: View {
+ 
+ private struct SettingsLoading: View {
+     var body: some View {
++        let _ = Diag.body("SettingsLoading")
+         VStack(spacing: 8) {
+             Image(systemName: "gearshape")
+                 .icon(.display, .secondary)
+diff --git a/macos/Sources/Features/Pages/Settings/KeybindingsSettings.swift b/macos/Sources/Features/Pages/Settings/KeybindingsSettings.swift
+index db1709a89..09812a445 100644
+--- a/macos/Sources/Features/Pages/Settings/KeybindingsSettings.swift
++++ b/macos/Sources/Features/Pages/Settings/KeybindingsSettings.swift
+@@ -13,6 +13,7 @@ struct KeybindingsSettings: View {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("KeybindingsSettings")
+         SettingsForm {
+             if pages.keybindings.isEmpty {
+                 Section {
+@@ -62,6 +63,7 @@ private struct KeybindingRow: View {
+     @Binding var recording: String?
+ 
+     var body: some View {
++        let _ = Diag.body("KeybindingRow")
+         HStack(spacing: 10) {
+             VStack(alignment: .leading, spacing: 2) {
+                 Text(KeybindingsSettings.titleParts(binding.title).action)
+@@ -114,6 +116,7 @@ private struct ShortcutRecorder: View {
+     @State private var monitor: Any?
+ 
+     var body: some View {
++        let _ = Diag.body("ShortcutRecorder")
+         Button {
+             recording.toggle()
+         } label: {
+diff --git a/macos/Sources/Features/Pages/Settings/OtherSettings.swift b/macos/Sources/Features/Pages/Settings/OtherSettings.swift
+index 79aacce63..451c9572a 100644
+--- a/macos/Sources/Features/Pages/Settings/OtherSettings.swift
++++ b/macos/Sources/Features/Pages/Settings/OtherSettings.swift
+@@ -6,6 +6,7 @@ struct SourceControlSettings: View {
+     let store: StudioStore
+ 
+     var body: some View {
++        let _ = Diag.body("SourceControlSettings")
+         SettingsLoaded(pages: store.pages) { settings in
+             SourceControlForm(settings: settings, store: store)
+         }
+@@ -24,6 +25,7 @@ private struct SourceControlForm: View {
+     ]
+ 
+     var body: some View {
++        let _ = Diag.body("SourceControlForm")
+         SettingsForm {
+             SettingsSection(.git, footer: "Background fetches keep ahead/behind counts and pull request status fresh for every project with a remote.") {
+                 SettingRow(.autoPull) {
+@@ -95,6 +97,7 @@ struct StorageSettings: View {
+     private static let retention: [UInt32] = [1, 3, 7, 14, 30, 90]
+ 
+     var body: some View {
++        let _ = Diag.body("StorageSettings")
+         SettingsLoaded(pages: pages) { settings in
+             let bind = SettingsBinder(settings: settings, pages: pages)
+             SettingsForm {
+@@ -135,6 +138,7 @@ struct LocalSettings: View {
+     let store: StudioStore
+ 
+     var body: some View {
++        let _ = Diag.body("LocalSettings")
+         SettingsLoaded(pages: store.pages) { settings in
+             SettingsForm {
+                 LocalControllerSection(settings: settings, pages: store.pages)
+@@ -150,6 +154,7 @@ private struct LocalControllerSection: View {
+     let pages: PagesStore
+ 
+     var body: some View {
++        let _ = Diag.body("LocalControllerSection")
+         SettingsSection(.controller, footer: "Leave the URL empty to use \(LocalControllerAddress.fallback). The fleet key is sent as a bearer token; when empty, the key of a controller Local Studio started is used.") {
+             SettingRow(.controllerURL) {
+                 CommitTextField(title: SettingKey.controllerURL.title, value: settings.localControllerUrl, prompt: LocalControllerAddress.fallback) { value in
+@@ -186,6 +191,7 @@ struct ConnectionsSettings: View {
+     let open: (SettingsPane) -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("ConnectionsSettings")
+         SettingsForm {
+             SettingsSection(.daemon, footer: "Local Studio drives every thread through the Eukhe agent daemon on this Mac, over a local Unix socket.") {
+                 SettingRow(.daemonStatus) {
+@@ -245,6 +251,7 @@ private struct WorktreeCleanupRow: View {
+     @State private var cleanup = Cleanup.idle
+ 
+     var body: some View {
++        let _ = Diag.body("WorktreeCleanupRow")
+         LabeledContent {
+             Button(cleanup == .running ? "Cleaning Up…" : "Clean Up Now") {
+                 cleanup = .running
+diff --git a/macos/Sources/Features/Pages/Settings/PhoneSettings.swift b/macos/Sources/Features/Pages/Settings/PhoneSettings.swift
+index 2de1df5f4..814f79a76 100644
+--- a/macos/Sources/Features/Pages/Settings/PhoneSettings.swift
++++ b/macos/Sources/Features/Pages/Settings/PhoneSettings.swift
+@@ -13,6 +13,7 @@ struct PhoneSettings: View {
+     @State private var removing: RemoteDevice?
+ 
+     var body: some View {
++        let _ = Diag.body("PhoneSettings")
+         SettingsForm {
+             SettingsSection(.remoteAccess) {
+                 SettingRow(.remoteAccess) {
+@@ -127,6 +128,7 @@ private struct TunnelSection: View {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("TunnelSection")
+         SettingsSection(
+             .cloudflareTunnel,
+             footer: "Run your own tunnel to http://localhost:\(remote.port) with cloudflared, then enter its address here. Phones use it when they cannot reach this machine directly."
+@@ -176,6 +178,7 @@ private struct PairingSheet: View {
+     @Environment(\.dismiss) private var dismiss
+ 
+     var body: some View {
++        let _ = Diag.body("PairingSheet")
+         VStack(spacing: 16) {
+             Text("Pair a Phone")
+                 .font(.headline)
+@@ -221,6 +224,7 @@ private struct QRCode: View {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("QRCode")
+         if let image {
+             let side = CGFloat(image.width)
+             let module = (Self.points / side).rounded(.up)
+diff --git a/macos/Sources/Features/Pages/Settings/ProvidersSettings.swift b/macos/Sources/Features/Pages/Settings/ProvidersSettings.swift
+index d93ca35f8..cd77ba109 100644
+--- a/macos/Sources/Features/Pages/Settings/ProvidersSettings.swift
++++ b/macos/Sources/Features/Pages/Settings/ProvidersSettings.swift
+@@ -25,6 +25,7 @@ struct ProvidersSettings: View {
+     private var pages: PagesStore { store.pages }
+ 
+     var body: some View {
++        let _ = Diag.body("ProvidersSettings")
+         SettingsForm {
+             if !pages.providerErrors.isEmpty || pages.providerActionError != nil {
+                 Section {
+@@ -249,6 +250,7 @@ struct EmptyNote<Items: Collection>: View {
+     let text: LocalizedStringKey
+ 
+     var body: some View {
++        let _ = Diag.body("EmptyNote")
+         if items.isEmpty {
+             Text(text)
+                 .foregroundStyle(Theme.secondaryText)
+@@ -260,6 +262,7 @@ private struct StatusDot: View {
+     let on: Bool
+ 
+     var body: some View {
++        let _ = Diag.body("StatusDot")
+         Circle()
+             .fill(on ? Theme.success : Theme.input)
+             .frame(width: 7, height: 7)
+@@ -275,6 +278,7 @@ private struct ProviderKeyRow: View {
+     @State private var draft = ""
+ 
+     var body: some View {
++        let _ = Diag.body("ProviderKeyRow")
+         LabeledContent {
+             HStack(spacing: 8) {
+                 SecureField("\(provider.name) API key", text: $draft, prompt: Text(provider.credential == .storedKey ? "Replace key" : "Paste key"))
+@@ -323,6 +327,7 @@ private struct EndpointRow: View {
+     let remove: () -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("EndpointRow")
+         LabeledContent {
+             HStack(spacing: 6) {
+                 Button(action: refresh) {
+@@ -372,6 +377,7 @@ private struct EngineRow: View {
+     let use: () -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("EngineRow")
+         LabeledContent {
+             if engine.added {
+                 Text("Added")
+@@ -402,6 +408,7 @@ private struct ProviderRow: View {
+     let hidden: Int
+ 
+     var body: some View {
++        let _ = Diag.body("ProviderRow")
+         HStack(spacing: 10) {
+             StatusDot(on: provider.configured)
+             VStack(alignment: .leading, spacing: 2) {
+@@ -428,6 +435,7 @@ private struct ModelRow: View {
+     let distill: () -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("ModelRow")
+         HStack(spacing: 8) {
+             VStack(alignment: .leading, spacing: 1) {
+                 Text(model.name)
+diff --git a/macos/Sources/Features/Pages/Settings/SettingsModel.swift b/macos/Sources/Features/Pages/Settings/SettingsModel.swift
+index 1f08d31ba..12358665d 100644
+--- a/macos/Sources/Features/Pages/Settings/SettingsModel.swift
++++ b/macos/Sources/Features/Pages/Settings/SettingsModel.swift
+@@ -338,6 +338,7 @@ struct SettingsSection<Content: View>: View {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("SettingsSection")
+         if query.isEmpty || group.settings.contains(where: { $0.matches(query) }) {
+             Section {
+                 content
+@@ -365,6 +366,7 @@ struct SettingRow<Content: View>: View {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("SettingRow")
+         if key.matches(query) {
+             content
+         }
+@@ -397,6 +399,7 @@ struct CommitTextField: View {
+     @FocusState private var focused: Bool
+ 
+     var body: some View {
++        let _ = Diag.body("CommitTextField")
+         Group {
+             if secure {
+                 SecureField(title, text: $draft, prompt: Text(prompt))
+@@ -427,6 +430,7 @@ struct SettingsNote: View {
+     let text: String
+ 
+     var body: some View {
++        let _ = Diag.body("SettingsNote")
+         Label {
+             Text(LocalizedStringKey(text))
+                 .font(.callout)
+diff --git a/macos/Sources/Features/Pages/Settings/SettingsView.swift b/macos/Sources/Features/Pages/Settings/SettingsView.swift
+index 3695a013a..c19461a61 100644
+--- a/macos/Sources/Features/Pages/Settings/SettingsView.swift
++++ b/macos/Sources/Features/Pages/Settings/SettingsView.swift
+@@ -17,6 +17,7 @@ struct SettingsView: View {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("SettingsView")
+         NavigationSplitView(columnVisibility: .constant(.all)) {
+             List(selection: $selection) {
+                 ForEach(visibleGroups, id: \.self) { group in
+@@ -154,6 +155,7 @@ struct SettingsForm<Content: View>: View {
+     @Environment(\.settingsQuery) private var query
+ 
+     var body: some View {
++        let _ = Diag.body("SettingsForm")
+         Form {
+             if let pane, query.isEmpty {
+                 Section {
+@@ -172,6 +174,7 @@ struct SettingsHeader: View {
+     let pane: SettingsPane
+ 
+     var body: some View {
++        let _ = Diag.body("SettingsHeader")
+         VStack(spacing: 0) {
+             SettingsTile(symbol: pane.symbol, color: pane.tile, size: 48)
+             Text(pane.title)
+@@ -198,6 +201,7 @@ struct ModelChoicePicker: View {
+     let choose: (ModelKey?) -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("ModelChoicePicker")
+         Picker(title, selection: Binding(get: { current }, set: { choose($0) })) {
+             Text(automatic).tag(ModelKey?.none)
+             ForEach(groups, id: \.provider) { group in
+diff --git a/macos/Sources/Features/Pages/SnapShots/SnapShotSettings.swift b/macos/Sources/Features/Pages/SnapShots/SnapShotSettings.swift
+index dc207381b..1d9ac0f5f 100644
+--- a/macos/Sources/Features/Pages/SnapShots/SnapShotSettings.swift
++++ b/macos/Sources/Features/Pages/SnapShots/SnapShotSettings.swift
+@@ -9,6 +9,7 @@ struct SnapShotSettings: View {
+     @State private var trusted = AXIsProcessTrusted()
+ 
+     var body: some View {
++        let _ = Diag.body("SnapShotSettings")
+         SettingsLoaded(pages: pages) { settings in
+             form(settings)
+         }
+diff --git a/macos/Sources/Features/Pages/Theme/ThemeEditor.swift b/macos/Sources/Features/Pages/Theme/ThemeEditor.swift
+index 54089de8f..9d91f97d1 100644
+--- a/macos/Sources/Features/Pages/Theme/ThemeEditor.swift
++++ b/macos/Sources/Features/Pages/Theme/ThemeEditor.swift
+@@ -106,6 +106,7 @@ struct ThemeEditorView: View {
+     let close: () -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("ThemeEditorView")
+         VStack(spacing: 0) {
+             Form {
+                 Section {
+@@ -160,6 +161,7 @@ private struct RoleColorRow: View {
+     let set: (RGBA) -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("RoleColorRow")
+         LabeledContent(title) {
+             HStack(spacing: 8) {
+                 Text(color.hex)
+diff --git a/macos/Sources/Features/Pages/Theme/ThemeStore.swift b/macos/Sources/Features/Pages/Theme/ThemeStore.swift
+index 5f9deff9a..5c96d6b43 100644
+--- a/macos/Sources/Features/Pages/Theme/ThemeStore.swift
++++ b/macos/Sources/Features/Pages/Theme/ThemeStore.swift
+@@ -341,6 +341,7 @@ final class ThemeStore {
+ 
+ struct ThemeRoot: ViewModifier {
+     func body(content: Content) -> some View {
++        let _ = Diag.body("ThemeRoot")
+         let store = ThemeStore.shared
+         content
+             .font(store.interfaceFont)
+diff --git a/macos/Sources/Features/Pages/Theme/ThemeViews.swift b/macos/Sources/Features/Pages/Theme/ThemeViews.swift
+index de8dd704f..40807122e 100644
+--- a/macos/Sources/Features/Pages/Theme/ThemeViews.swift
++++ b/macos/Sources/Features/Pages/Theme/ThemeViews.swift
+@@ -10,6 +10,7 @@ struct ThemeGrid: View {
+     private let columns = [GridItem(.adaptive(minimum: 132, maximum: 180), spacing: 12)]
+ 
+     var body: some View {
++        let _ = Diag.body("ThemeGrid")
+         LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
+             ForEach(ThemeStore.shared.themes) { theme in
+                 ThemeCard(theme: theme, appearance: scheme == .dark ? .dark : .light, selected: theme.id == selected) {
+@@ -39,6 +40,7 @@ struct ThemeCard: View {
+     let action: () -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("ThemeCard")
+         Button(action: action) {
+             VStack(alignment: .leading, spacing: 6) {
+                 ThemeSwatch(palette: ThemeStore.preview(theme, appearance))
+@@ -77,6 +79,7 @@ struct ThemeSwatch: View {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("ThemeSwatch")
+         HStack(spacing: 0) {
+             VStack(alignment: .leading, spacing: 4) {
+                 ForEach(0..<3, id: \.self) { index in
+@@ -120,6 +123,7 @@ struct ThemePickerView: View {
+     let pages: PagesStore
+ 
+     var body: some View {
++        let _ = Diag.body("ThemePickerView")
+         ScrollView {
+             VStack(alignment: .leading, spacing: 10) {
+                 ThemeGrid(pages: pages, selected: ThemeStore.shared.activeId)
+diff --git a/macos/Sources/Features/Pages/UsageDashboard.swift b/macos/Sources/Features/Pages/UsageDashboard.swift
+index a958d85cb..031e419b9 100644
+--- a/macos/Sources/Features/Pages/UsageDashboard.swift
++++ b/macos/Sources/Features/Pages/UsageDashboard.swift
+@@ -12,6 +12,7 @@ struct UsageDashboard: View {
+     private var hourly: Bool { report.seriesStepMs < 86_400_000 }
+ 
+     var body: some View {
++        let _ = Diag.body("UsageDashboard")
+         VStack(alignment: .leading, spacing: 0) {
+             HStack(alignment: .top, spacing: 0) {
+                 VStack(alignment: .leading, spacing: 0) {
+@@ -201,6 +202,7 @@ private struct UsageModelTable: View {
+     let metric: UsageMetric
+ 
+     var body: some View {
++        let _ = Diag.body("UsageModelTable")
+         VStack(alignment: .leading, spacing: 12) {
+             Text("By model")
+                 .font(.system(size: 13))
+@@ -271,6 +273,7 @@ private struct ShareBar: View {
+     let fraction: Double
+ 
+     var body: some View {
++        let _ = Diag.body("ShareBar")
+         HStack(spacing: 8) {
+             Capsule()
+                 .fill(Theme.text.opacity(0.06))
+@@ -291,6 +294,7 @@ struct UsageLimits: View {
+     let providers: [ProviderStatus]
+ 
+     var body: some View {
++        let _ = Diag.body("UsageLimits")
+         VStack(alignment: .leading, spacing: 12) {
+             Text("Provider limits")
+                 .font(.system(size: 13))
+@@ -324,6 +328,7 @@ private struct LimitRow: View {
+     let name: String
+ 
+     var body: some View {
++        let _ = Diag.body("LimitRow")
+         HStack(spacing: 12) {
+             VStack(alignment: .leading, spacing: 3) {
+                 Text(name)
+diff --git a/macos/Sources/Features/Pages/UsagePage.swift b/macos/Sources/Features/Pages/UsagePage.swift
+index e56ade23c..d48ea7978 100644
+--- a/macos/Sources/Features/Pages/UsagePage.swift
++++ b/macos/Sources/Features/Pages/UsagePage.swift
+@@ -15,6 +15,7 @@ struct UsagePage: View {
+     private var pages: PagesStore { store.pages }
+ 
+     var body: some View {
++        let _ = Diag.body("UsagePage")
+         ScrollView {
+             VStack(alignment: .leading, spacing: 0) {
+                 content
+diff --git a/macos/Sources/Features/Panels/BrowserSurfaceView.swift b/macos/Sources/Features/Panels/BrowserSurfaceView.swift
+index 0b5238591..54bf5d7da 100644
+--- a/macos/Sources/Features/Panels/BrowserSurfaceView.swift
++++ b/macos/Sources/Features/Panels/BrowserSurfaceView.swift
+@@ -140,6 +140,7 @@ struct BrowserSurfaceView: View {
+     @FocusState private var addressFocused: Bool
+ 
+     var body: some View {
++        let _ = Diag.body("BrowserSurfaceView")
+         let reload = model.loading ? (title: "Stop", symbol: "xmark") : (title: "Reload (⌘R)", symbol: "arrow.clockwise")
+         VStack(spacing: 0) {
+             PanelToolbar {
+@@ -186,6 +187,7 @@ struct BrowserContent: View {
+     let model: BrowserModel
+ 
+     var body: some View {
++        let _ = Diag.body("BrowserContent")
+         ZStack {
+             BrowserWebView(webView: model.webView)
+                 .opacity(model.current == nil ? 0 : 1)
+@@ -212,6 +214,7 @@ struct PreviewMiniPlayerView: View {
+     private var panels: PanelState { store.workspace.panels }
+ 
+     var body: some View {
++        let _ = Diag.body("PreviewMiniPlayerView")
+         GeometryReader { proxy in
+             if let model = panels.visibleMiniPlayer {
+                 let width = min(max(panels.miniPlayerWidth, PanelState.miniPlayerMinimumWidth), max(proxy.size.width - 24, PanelState.miniPlayerMinimumWidth))
+diff --git a/macos/Sources/Features/Panels/DeviceSurfaceView.swift b/macos/Sources/Features/Panels/DeviceSurfaceView.swift
+index 350e56ee4..c221eafc3 100644
+--- a/macos/Sources/Features/Panels/DeviceSurfaceView.swift
++++ b/macos/Sources/Features/Panels/DeviceSurfaceView.swift
+@@ -7,6 +7,7 @@ struct DeviceSurfaceView: View {
+     let notice: StudioNotice?
+ 
+     var body: some View {
++        let _ = Diag.body("DeviceSurfaceView")
+         VStack(spacing: 0) {
+             PanelToolbar {
+                 Text("Devices")
+@@ -110,6 +111,7 @@ private struct DeviceRow: View {
+     let shutDown: () -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("DeviceRow")
+         HStack(spacing: 10) {
+             Image(systemName: "iphone")
+                 .icon(.control, .secondary)
+diff --git a/macos/Sources/Features/Panels/DiffSurfaceView.swift b/macos/Sources/Features/Panels/DiffSurfaceView.swift
+index 36add8326..4a5e24e4d 100644
+--- a/macos/Sources/Features/Panels/DiffSurfaceView.swift
++++ b/macos/Sources/Features/Panels/DiffSurfaceView.swift
+@@ -7,6 +7,7 @@ struct DiffSurfaceView: View {
+     let panels: PanelState
+ 
+     var body: some View {
++        let _ = Diag.body("DiffSurfaceView")
+         let settings = panels.settings
+         VStack(spacing: 0) {
+             toolbar(settings)
+@@ -118,6 +119,7 @@ struct DiffLayoutButtons: View {
+     let model: DiffModel
+ 
+     var body: some View {
++        let _ = Diag.body("DiffLayoutButtons")
+         let layout = layoutToggle
+         let folding = model.allCollapsed ? (title: "Expand All Files", symbol: "chevron.down") : (title: "Collapse All Files", symbol: "chevron.up")
+         PanelIconButton(layout.title, symbol: layout.symbol) {
+@@ -144,6 +146,7 @@ struct DiffList: View {
+     @State private var viewport: CGFloat = 0
+ 
+     var body: some View {
++        let _ = Diag.body("DiffList")
+         let wrap = model.wrap || model.layout == .split
+         let metrics = DiffMetrics(fontSize: fontSize, digits: model.gutterDigits)
+         let width: (min: CGFloat?, max: CGFloat?) = wrap ? (nil, .infinity) : (viewport, nil)
+@@ -187,6 +190,7 @@ struct DiffTotals: View {
+     let colors: DiffColors?
+ 
+     var body: some View {
++        let _ = Diag.body("DiffTotals")
+         PanelDiffStat(additions: model.additions, deletions: model.deletions, colors: colors)
+         Text(model.files.count.counted("file"))
+             .font(.system(size: 11.5))
+@@ -200,6 +204,7 @@ struct PanelDiffStat: View {
+     let colors: DiffColors?
+ 
+     var body: some View {
++        let _ = Diag.body("PanelDiffStat")
+         let palette = PanelPalette.diff(colors)
+         HStack(spacing: 4) {
+             Text("+\(additions)").foregroundStyle(palette.addedText)
+@@ -219,6 +224,7 @@ private struct DiffFileHeaderView: View {
+     @State private var hovering = false
+ 
+     var body: some View {
++        let _ = Diag.body("DiffFileHeaderView")
+         let directory = (header.path as NSString).deletingLastPathComponent
+         let name = (header.path as NSString).lastPathComponent
+         let toggleTitle = header.collapsed ? "Expand" : "Collapse"
+@@ -305,6 +311,7 @@ private struct DiffRowView: View {
+     let wrap: Bool
+ 
+     var body: some View {
++        let _ = Diag.body("DiffRowView")
+         switch row.kind {
+         case .hunk(let header):
+             Text(header)
+diff --git a/macos/Sources/Features/Panels/FilesSurfaceView.swift b/macos/Sources/Features/Panels/FilesSurfaceView.swift
+index 67898048c..c16464590 100644
+--- a/macos/Sources/Features/Panels/FilesSurfaceView.swift
++++ b/macos/Sources/Features/Panels/FilesSurfaceView.swift
+@@ -7,6 +7,7 @@ struct FilesSurfaceView: View {
+     let panels: PanelState
+ 
+     var body: some View {
++        let _ = Diag.body("FilesSurfaceView")
+         VStack(spacing: 0) {
+             PanelToolbar {
+                 Image(systemName: "folder")
+@@ -52,6 +53,7 @@ private struct FileRowView: View {
+     @State private var hovering = false
+ 
+     var body: some View {
++        let _ = Diag.body("FileRowView")
+         HStack(spacing: 5) {
+             Group {
+                 if row.entry.directory {
+@@ -110,6 +112,7 @@ struct FilePreviewView: View {
+     let settings: LocalStudioKit.Settings?
+ 
+     var body: some View {
++        let _ = Diag.body("FilePreviewView")
+         VStack(spacing: 0) {
+             PanelToolbar {
+                 Image(systemName: "doc")
+@@ -189,6 +192,7 @@ private struct PathLabel: View {
+     let relative: String
+ 
+     var body: some View {
++        let _ = Diag.body("PathLabel")
+         let directory = (relative as NSString).deletingLastPathComponent
+         HStack(spacing: 0) {
+             if !directory.isEmpty {
+@@ -212,6 +216,7 @@ private struct TextPreview: View {
+     @State private var viewport: CGFloat = 0
+ 
+     var body: some View {
++        let _ = Diag.body("TextPreview")
+         let digits = max(3, String(model.lines.count).count)
+         let gutter = CGFloat(digits) * fontSize * 0.62 + 18
+         let highlighted = model.highlighted
+diff --git a/macos/Sources/Features/Panels/PullRequestActions.swift b/macos/Sources/Features/Panels/PullRequestActions.swift
+index bd9dd4622..bd04e4642 100644
+--- a/macos/Sources/Features/Panels/PullRequestActions.swift
++++ b/macos/Sources/Features/Panels/PullRequestActions.swift
+@@ -75,6 +75,7 @@ struct PullRequestActionBar: View {
+     @State private var confirming: MergeMethod?
+ 
+     var body: some View {
++        let _ = Diag.body("PullRequestActionBar")
+         let open = pull.state.uppercased() == "OPEN"
+         VStack(alignment: .leading, spacing: 8) {
+             HStack(spacing: 8) {
+diff --git a/macos/Sources/Features/Panels/PullRequestsSurfaceView.swift b/macos/Sources/Features/Panels/PullRequestsSurfaceView.swift
+index 4a47c4cdf..ed9a98874 100644
+--- a/macos/Sources/Features/Panels/PullRequestsSurfaceView.swift
++++ b/macos/Sources/Features/Panels/PullRequestsSurfaceView.swift
+@@ -8,6 +8,7 @@ struct PullRequestsSurfaceView: View {
+     let settings: LocalStudioKit.Settings?
+ 
+     var body: some View {
++        let _ = Diag.body("PullRequestsSurfaceView")
+         VStack(spacing: 0) {
+             PanelToolbar {
+                 Text("Pull requests")
+@@ -62,6 +63,7 @@ private struct PullRequestRow: View {
+     let select: () -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("PullRequestRow")
+         HStack(spacing: 9) {
+             PullStateGlyph(state: pull.state)
+             VStack(alignment: .leading, spacing: 2) {
+@@ -106,6 +108,7 @@ struct PullRequestDetailView: View {
+     var finished: () -> Void = {}
+ 
+     var body: some View {
++        let _ = Diag.body("PullRequestDetailView")
+         let pull = model.current
+         VStack(spacing: 0) {
+             VStack(alignment: .leading, spacing: 8) {
+@@ -209,6 +212,7 @@ private struct PullRequestSummary: View {
+     let detail: PullRequestDetail
+ 
+     var body: some View {
++        let _ = Diag.body("PullRequestSummary")
+         ScrollView {
+             VStack(alignment: .leading, spacing: 16) {
+                 Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 7) {
+@@ -272,6 +276,7 @@ private struct ReviewComment: View {
+     let comment: PrComment
+ 
+     var body: some View {
++        let _ = Diag.body("ReviewComment")
+         VStack(alignment: .leading, spacing: 5) {
+             HStack(spacing: 6) {
+                 Text(comment.author)
+@@ -303,6 +308,7 @@ private struct PullRequestTimeline: View {
+     let events: [PrEvent]
+ 
+     var body: some View {
++        let _ = Diag.body("PullRequestTimeline")
+         if events.isEmpty {
+             PanelMessage(symbol: "clock", title: "No activity yet.")
+         } else {
+@@ -379,6 +385,7 @@ private struct PullRequestChecks: View {
+     let checks: [PrCheck]
+ 
+     var body: some View {
++        let _ = Diag.body("PullRequestChecks")
+         if checks.isEmpty {
+             PanelMessage(symbol: "checkmark", title: "No checks reported for this pull request.")
+         } else {
+@@ -398,6 +405,7 @@ private struct CheckRow: View {
+     let check: PrCheck
+ 
+     var body: some View {
++        let _ = Diag.body("CheckRow")
+         let style = CheckStyle(check.state)
+         HStack(spacing: 9) {
+             Image(systemName: style.symbol)
+@@ -500,6 +508,7 @@ struct PullStateGlyph: View {
+     let state: String
+ 
+     var body: some View {
++        let _ = Diag.body("PullStateGlyph")
+         let style = PullStateStyle(state)
+         Image(systemName: style.symbol)
+             .icon(.inline)
+@@ -514,6 +523,7 @@ struct ChecksGlyph: View {
+     let summary: ChecksSummary
+ 
+     var body: some View {
++        let _ = Diag.body("ChecksGlyph")
+         let style = ChecksStyle(summary)
+         if let glyph = style.glyph {
+             Image(systemName: glyph.symbol)
+diff --git a/macos/Sources/Features/Panels/RightPanelView.swift b/macos/Sources/Features/Panels/RightPanelView.swift
+index 553cbbec1..aa67d3c00 100644
+--- a/macos/Sources/Features/Panels/RightPanelView.swift
++++ b/macos/Sources/Features/Panels/RightPanelView.swift
+@@ -10,6 +10,7 @@ struct RightPanelView: View {
+     private var panels: PanelState { store.workspace.panels }
+ 
+     var body: some View {
++        let _ = Diag.body("RightPanelView")
+         HStack(spacing: 0) {
+             if !panels.rightPanelCovers {
+                 ResizeHandle(axis: .horizontal, cursor: .columnResize, gesture: resize)
+@@ -52,6 +53,7 @@ struct ResizeHandle<G: Gesture>: View {
+     let gesture: G
+ 
+     var body: some View {
++        let _ = Diag.body("ResizeHandle")
+         let line = across(1)
+         let grip = across(9)
+         Rectangle()
+@@ -79,6 +81,7 @@ private struct PanelTabStrip: View {
+     let leadingInset: CGFloat
+ 
+     var body: some View {
++        let _ = Diag.body("PanelTabStrip")
+         let maximize = panels.rightPanelMaximized
+             ? (title: "Restore Panel", symbol: "arrow.down.right.and.arrow.up.left")
+             : (title: "Maximize Panel", symbol: "arrow.up.left.and.arrow.down.right")
+@@ -147,6 +150,7 @@ private struct PanelTab: View {
+     @State private var hovering = false
+ 
+     var body: some View {
++        let _ = Diag.body("PanelTab")
+         HStack(spacing: 6) {
+             Button {
+                 panels.show(surface.id)
+@@ -213,6 +217,7 @@ private struct PanelTab: View {
+ 
+ struct PanelDragArea: View {
+     var body: some View {
++        let _ = Diag.body("PanelDragArea")
+         Color.clear
+             .contentShape(Rectangle())
+             .gesture(WindowDragGesture())
+@@ -225,6 +230,7 @@ private struct PanelLauncherView: View {
+     @FocusState private var focused: Bool
+ 
+     var body: some View {
++        let _ = Diag.body("PanelLauncherView")
+         let actions = panels.launcherActions()
+         VStack(alignment: .leading, spacing: 2) {
+             Text("Open a surface")
+@@ -266,6 +272,7 @@ private struct LauncherRow: View {
+     @State private var hovering = false
+ 
+     var body: some View {
++        let _ = Diag.body("LauncherRow")
+         Button(action: open) {
+             HStack(spacing: 10) {
+                 Image(systemName: action.kind.symbol)
+@@ -342,6 +349,7 @@ private struct PanelSurfaceView: View {
+     let surface: PanelSurface
+ 
+     var body: some View {
++        let _ = Diag.body("PanelSurfaceView")
+         let panels = store.workspace.panels
+         switch surface.content {
+         case .browser(let model):
+@@ -370,6 +378,7 @@ struct PanelToolbar<Content: View>: View {
+     @ViewBuilder let content: Content
+ 
+     var body: some View {
++        let _ = Diag.body("PanelToolbar")
+         VStack(spacing: 0) {
+             HStack(spacing: 6) {
+                 content
+@@ -397,6 +406,7 @@ struct PanelMessage: View {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("PanelMessage")
+         VStack(spacing: 8) {
+             Group {
+                 if let symbol {
+@@ -445,6 +455,7 @@ struct PanelIconButton: View {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("PanelIconButton")
+         Button(action: action) {
+             Image(systemName: symbol)
+                 .icon(.control, .primary)
+@@ -467,6 +478,7 @@ struct PanelMenuButton<Content: View>: View {
+     @ViewBuilder let content: Content
+ 
+     var body: some View {
++        let _ = Diag.body("PanelMenuButton")
+         IconMenuButton(symbol: symbol, side: 26) {
+             content
+         }
+@@ -480,6 +492,7 @@ struct AgentsSurfaceView: View {
+     @Bindable var panels: PanelState
+ 
+     var body: some View {
++        let _ = Diag.body("AgentsSurfaceView")
+         let agents = panels.agents
+         let swarms = panels.swarms
+         let held = Set(swarms.flatMap(\.agents).compactMap(\.child))
+@@ -529,6 +542,7 @@ private struct AgentRow: View {
+     let cancel: () -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("AgentRow")
+         VStack(alignment: .leading, spacing: 6) {
+             HStack(alignment: .top, spacing: 8) {
+                 Group {
+diff --git a/macos/Sources/Features/Panels/SwarmViews.swift b/macos/Sources/Features/Panels/SwarmViews.swift
+index 0d1795d1f..a94a184de 100644
+--- a/macos/Sources/Features/Panels/SwarmViews.swift
++++ b/macos/Sources/Features/Panels/SwarmViews.swift
+@@ -7,6 +7,7 @@ struct SwarmCard: View {
+     @Bindable var panels: PanelState
+ 
+     var body: some View {
++        let _ = Diag.body("SwarmCard")
+         VStack(alignment: .leading, spacing: 8) {
+             HStack(alignment: .top, spacing: 8) {
+                 VStack(alignment: .leading, spacing: 2) {
+@@ -74,6 +75,7 @@ private struct SwarmAgentRow: View {
+     let toggle: () -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("SwarmAgentRow")
+         VStack(alignment: .leading, spacing: 6) {
+             HStack(spacing: 8) {
+                 VStack(alignment: .leading, spacing: 2) {
+@@ -106,6 +108,7 @@ private struct SwarmPill: View {
+     let style: SwarmStyle
+ 
+     var body: some View {
++        let _ = Diag.body("SwarmPill")
+         Text(style.label)
+             .font(.system(size: 11))
+             .foregroundStyle(style.tint)
+diff --git a/macos/Sources/Features/Panels/TerminalViews.swift b/macos/Sources/Features/Panels/TerminalViews.swift
+index 9556b261a..329aafdcf 100644
+--- a/macos/Sources/Features/Panels/TerminalViews.swift
++++ b/macos/Sources/Features/Panels/TerminalViews.swift
+@@ -18,6 +18,7 @@ struct TerminalDrawerView: View {
+     private var panels: PanelState { store.workspace.panels }
+ 
+     var body: some View {
++        let _ = Diag.body("TerminalDrawerView")
+         let limit = max(PanelState.minimumTerminalHeight, panels.columnHeight * PanelState.maximumTerminalRatio)
+         let height = min(max(panels.terminalHeight, PanelState.minimumTerminalHeight), limit)
+         VStack(spacing: 0) {
+@@ -51,6 +52,7 @@ private struct TerminalDeckView: View {
+     let project: String
+ 
+     var body: some View {
++        let _ = Diag.body("TerminalDeckView")
+         let settings = panels.settings
+         let actions = TerminalActions(
+             new: { panels.deck(for: project).newTerminal() },
+@@ -98,6 +100,7 @@ private struct TerminalGroupTab: View {
+     @State private var hovering = false
+ 
+     var body: some View {
++        let _ = Diag.body("TerminalGroupTab")
+         HStack(spacing: 6) {
+             Image(systemName: group.sessions.count > 1 ? (group.axis == .sideBySide ? "rectangle.split.2x1" : "rectangle.split.1x2") : "terminal")
+                 .icon(.inline)
+@@ -137,6 +140,7 @@ private struct TerminalToolbarButtons: View {
+     let focused: TerminalSession?
+ 
+     var body: some View {
++        let _ = Diag.body("TerminalToolbarButtons")
+         PanelIconButton("Add to Chat", symbol: "bubble.left", enabled: focused != nil, action: attachFocused)
+         PanelIconButton("New Terminal (⌘N)", symbol: "plus", action: actions.new)
+         PanelIconButton("Split Horizontally (⌘D)", symbol: "rectangle.split.2x1", action: actions.splitSideBySide)
+@@ -167,6 +171,7 @@ struct TerminalGroupSurfaceView: View {
+     let surface: String
+ 
+     var body: some View {
++        let _ = Diag.body("TerminalGroupSurfaceView")
+         let actions = TerminalActions(
+             new: { panels.openSurface(.terminal) },
+             splitSideBySide: { group.add(axis: .sideBySide) },
+@@ -208,6 +213,7 @@ struct TerminalGroupView: View {
+     let actions: TerminalActions
+ 
+     var body: some View {
++        let _ = Diag.body("TerminalGroupView")
+         let arrangement = self.arrangement
+         let layout = arrangement.layout
+         layout {
+@@ -246,6 +252,7 @@ struct TerminalPaneView: View {
+     let onFocus: () -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("TerminalPaneView")
+         VStack(spacing: 0) {
+             TerminalPane(
+                 session: session,
+diff --git a/macos/Sources/Features/Root/CloneRepositorySheet.swift b/macos/Sources/Features/Root/CloneRepositorySheet.swift
+index d526f6f35..d3671b625 100644
+--- a/macos/Sources/Features/Root/CloneRepositorySheet.swift
++++ b/macos/Sources/Features/Root/CloneRepositorySheet.swift
+@@ -12,6 +12,7 @@ struct CloneRepositorySheet: View {
+     @State private var failure: String?
+ 
+     var body: some View {
++        let _ = Diag.body("CloneRepositorySheet")
+         Form {
+             Section {
+                 TextField("Repository", text: $url, prompt: Text("https://github.com/owner/repo or owner/repo"))
+diff --git a/macos/Sources/Features/Root/CommandPalette.swift b/macos/Sources/Features/Root/CommandPalette.swift
+index 7a7294024..6cc22bd2c 100644
+--- a/macos/Sources/Features/Root/CommandPalette.swift
++++ b/macos/Sources/Features/Root/CommandPalette.swift
+@@ -63,6 +63,7 @@ struct CommandPalette: View {
+     @State private var failure: String?
+ 
+     var body: some View {
++        let _ = Diag.body("CommandPalette")
+         let items = items
+         let heading = heading
+         VStack(spacing: 0) {
+@@ -385,6 +386,7 @@ private struct PaletteList: View {
+     let empty: String
+ 
+     var body: some View {
++        let _ = Diag.body("PaletteList")
+         let selected = items.isEmpty ? nil : min(selection.index, items.count - 1)
+         ScrollViewReader { proxy in
+             ScrollView {
+@@ -440,6 +442,7 @@ private struct PaletteRow: View {
+     let selected: Bool
+ 
+     var body: some View {
++        let _ = Diag.body("PaletteRow")
+         HStack(spacing: 10) {
+             icon
+                 .frame(width: 18)
+diff --git a/macos/Sources/Features/Root/CommandRouter.swift b/macos/Sources/Features/Root/CommandRouter.swift
+index 576367e8d..9930f1383 100644
+--- a/macos/Sources/Features/Root/CommandRouter.swift
++++ b/macos/Sources/Features/Root/CommandRouter.swift
+@@ -53,6 +53,7 @@ private struct StudioCommandModifier: ViewModifier {
+     @State private var box = CommandBox()
+ 
+     func body(content: Content) -> some View {
++        let _ = Diag.body("StudioCommandModifier")
+         box.enabled = enabled
+         box.perform = perform
+         return content
+diff --git a/macos/Sources/Features/Root/ComputerUseBar.swift b/macos/Sources/Features/Root/ComputerUseBar.swift
+index 6bac39508..e34f82f98 100644
+--- a/macos/Sources/Features/Root/ComputerUseBar.swift
++++ b/macos/Sources/Features/Root/ComputerUseBar.swift
+@@ -5,6 +5,7 @@ struct ComputerUseBar: View {
+     let store: StudioStore
+ 
+     var body: some View {
++        let _ = Diag.body("ComputerUseBar")
+         if let driving = store.inbox.driving,
+            case .driving(_, let label, let since, let screen) = driving.state {
+             let thread = driving.thread
+diff --git a/macos/Sources/Features/Root/DaemonNotice.swift b/macos/Sources/Features/Root/DaemonNotice.swift
+index 06d4a0aa7..7d4594b68 100644
+--- a/macos/Sources/Features/Root/DaemonNotice.swift
++++ b/macos/Sources/Features/Root/DaemonNotice.swift
+@@ -5,6 +5,7 @@ struct DaemonNotice: View {
+     let store: StudioStore
+ 
+     var body: some View {
++        let _ = Diag.body("DaemonNotice")
+         if let mismatch = store.daemonMismatch {
+             HStack(alignment: .firstTextBaseline, spacing: 10) {
+                 Image(systemName: "exclamationmark.triangle")
+diff --git a/macos/Sources/Features/Root/EditorLauncher.swift b/macos/Sources/Features/Root/EditorLauncher.swift
+index b4876ad28..1b5d40d0a 100644
+--- a/macos/Sources/Features/Root/EditorLauncher.swift
++++ b/macos/Sources/Features/Root/EditorLauncher.swift
+@@ -60,6 +60,7 @@ struct OpenInEditorButton: View, Equatable {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("OpenInEditorButton")
+         let favorite = EditorLauncher.favorite(favoriteID)
+         let title = favorite.map { "Open in \($0.name)" } ?? "Open in editor"
+         Menu {
+diff --git a/macos/Sources/Features/Root/GitActions.swift b/macos/Sources/Features/Root/GitActions.swift
+index 786e37d85..3baa4bdd6 100644
+--- a/macos/Sources/Features/Root/GitActions.swift
++++ b/macos/Sources/Features/Root/GitActions.swift
+@@ -71,6 +71,7 @@ struct GitActionsButton: View {
+     let project: String
+ 
+     var body: some View {
++        let _ = Diag.body("GitActionsButton")
+         if let status = store.workspace.gitStatus[project], status.isRepo {
+             let action = GitPrimaryAction.resolve(status)
+             Menu {
+@@ -186,6 +187,7 @@ struct CommitSheet: View {
+     @State private var busy = false
+ 
+     var body: some View {
++        let _ = Diag.body("CommitSheet")
+         let status = store.workspace.gitStatus[project]
+         VStack(alignment: .leading, spacing: 14) {
+             VStack(alignment: .leading, spacing: 3) {
+@@ -240,6 +242,7 @@ struct PullRequestSheet: View {
+     @State private var request: String?
+ 
+     var body: some View {
++        let _ = Diag.body("PullRequestSheet")
+         let status = store.workspace.gitStatus[project]
+         Form {
+             Section {
+@@ -299,6 +302,7 @@ struct PublishRepositorySheet: View {
+     @State private var busy = false
+ 
+     var body: some View {
++        let _ = Diag.body("PublishRepositorySheet")
+         Form {
+             Section {
+                 TextField("Repository name", text: $name)
+diff --git a/macos/Sources/Features/Root/KernelNotice.swift b/macos/Sources/Features/Root/KernelNotice.swift
+index 65004dc92..716971ae3 100644
+--- a/macos/Sources/Features/Root/KernelNotice.swift
++++ b/macos/Sources/Features/Root/KernelNotice.swift
+@@ -19,6 +19,7 @@ struct KernelNotice: View {
+     let store: StudioStore
+ 
+     var body: some View {
++        let _ = Diag.body("KernelNotice")
+         if !store.kernelNoticeHidden, let content {
+             HStack(alignment: .firstTextBaseline, spacing: 10) {
+                 Image(systemName: content.symbol)
+@@ -64,6 +65,7 @@ struct KernelStatus: View {
+     let store: StudioStore
+ 
+     var body: some View {
++        let _ = Diag.body("KernelStatus")
+         switch store.kernel {
+         case .installed(let python):
+             HStack(spacing: 6) {
+diff --git a/macos/Sources/Features/Root/KeyboardFocus.swift b/macos/Sources/Features/Root/KeyboardFocus.swift
+index 9c257ceba..0807af4b6 100644
+--- a/macos/Sources/Features/Root/KeyboardFocus.swift
++++ b/macos/Sources/Features/Root/KeyboardFocus.swift
+@@ -15,6 +15,7 @@ struct KeyboardFocusRing: ViewModifier {
+     let outset: CGFloat
+ 
+     func body(content: Content) -> some View {
++        let _ = Diag.body("KeyboardFocusRing")
+         content.overlay {
+             if active {
+                 RoundedRectangle(cornerRadius: radius + outset, style: .continuous)
+@@ -35,8 +36,9 @@ private struct FocusRegionFrame: ViewModifier {
+     let shell: ShellState
+     @State private var reported = ReportedFrame()
+ 
+-    func body(content: Content) -> some View {
+-        content
++    @ViewBuilder func body(content: Content) -> some View {
++        let _ = Diag.body("FocusRegionFrame")
++        if Diag.off("regions") { content } else { content
+             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+                 reported.frame = frame
+                 shell.keys.frames[region] = frame
+@@ -50,7 +52,7 @@ private struct FocusRegionFrame: ViewModifier {
+                 if shell.keys.frames[region] == reported.frame {
+                     shell.keys.frames[region] = nil
+                 }
+-            }
++            } }
+     }
+ }
+ 
+diff --git a/macos/Sources/Features/Root/OnboardingView.swift b/macos/Sources/Features/Root/OnboardingView.swift
+index 897c181cd..3ed444a41 100644
+--- a/macos/Sources/Features/Root/OnboardingView.swift
++++ b/macos/Sources/Features/Root/OnboardingView.swift
+@@ -35,6 +35,7 @@ struct OnboardingView: View {
+     @Environment(\.dismiss) private var dismiss
+ 
+     var body: some View {
++        let _ = Diag.body("OnboardingView")
+         VStack(spacing: 0) {
+             content
+                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+@@ -202,6 +203,7 @@ private struct OnboardingPage<Extra: View>: View {
+     @ViewBuilder let extra: () -> Extra
+ 
+     var body: some View {
++        let _ = Diag.body("OnboardingPage")
+         VStack(alignment: .leading, spacing: 14) {
+             Group {
+                 if let symbol {
+@@ -235,6 +237,7 @@ private struct StatusLine: View {
+     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
+ 
+     var body: some View {
++        let _ = Diag.body("StatusLine")
+         HStack(spacing: 8) {
+             Group {
+                 if differentiate {
+diff --git a/macos/Sources/Features/Root/PageSeam.swift b/macos/Sources/Features/Root/PageSeam.swift
+index 29a230e09..134d136c2 100644
+--- a/macos/Sources/Features/Root/PageSeam.swift
++++ b/macos/Sources/Features/Root/PageSeam.swift
+@@ -14,6 +14,7 @@ struct PageSeam: View {
+     let leadingInset: CGFloat
+ 
+     var body: some View {
++        let _ = Diag.body("PageSeam")
+         switch route {
+         case .thread: EmptyView()
+         case .usage: UsagePage(store: store, leadingInset: leadingInset)
+diff --git a/macos/Sources/Features/Root/ProjectScriptsControl.swift b/macos/Sources/Features/Root/ProjectScriptsControl.swift
+index 6b83ed72d..b116a9b06 100644
+--- a/macos/Sources/Features/Root/ProjectScriptsControl.swift
++++ b/macos/Sources/Features/Root/ProjectScriptsControl.swift
+@@ -13,6 +13,7 @@ struct ProjectScriptsControl: View {
+     let project: String
+ 
+     var body: some View {
++        let _ = Diag.body("ProjectScriptsControl")
+         let scripts = store.inbox.projectScripts[project] ?? []
+         let last = store.inbox.lastScript(project)
+         let preferred = scripts.first { $0.id == last } ?? scripts.first
+diff --git a/macos/Sources/Features/Root/ProjectSettingsPane.swift b/macos/Sources/Features/Root/ProjectSettingsPane.swift
+index 87ac3566f..6726b953b 100644
+--- a/macos/Sources/Features/Root/ProjectSettingsPane.swift
++++ b/macos/Sources/Features/Root/ProjectSettingsPane.swift
+@@ -20,6 +20,7 @@ struct ProjectSettingsPane: View {
+     @State private var iconPicker = false
+ 
+     var body: some View {
++        let _ = Diag.body("ProjectSettingsPane")
+         SettingsForm {
+             if let project {
+                 Section {
+@@ -125,6 +126,7 @@ struct ProjectIconPicker: View {
+     ]
+ 
+     var body: some View {
++        let _ = Diag.body("ProjectIconPicker")
+         VStack(alignment: .leading, spacing: 12) {
+             LazyVGrid(columns: Array(repeating: GridItem(.fixed(30), spacing: 6), count: 8), spacing: 6) {
+                 ForEach(Self.symbols, id: \.self) { symbol in
+diff --git a/macos/Sources/Features/Root/ProjectSettingsSections.swift b/macos/Sources/Features/Root/ProjectSettingsSections.swift
+index 829b4aac6..d15107510 100644
+--- a/macos/Sources/Features/Root/ProjectSettingsSections.swift
++++ b/macos/Sources/Features/Root/ProjectSettingsSections.swift
+@@ -12,6 +12,7 @@ struct ProjectDefaultsSection: View {
+     let project: String
+ 
+     var body: some View {
++        let _ = Diag.body("ProjectDefaultsSection")
+         let overrides = store.inbox.projectSettings[project]
+         let settings = overrides?.settings ?? .inherited
+         let effective = overrides?.effective ?? store.pages.settings
+@@ -109,6 +110,7 @@ struct ProjectScriptsSection: View {
+     @State private var importing = false
+ 
+     var body: some View {
++        let _ = Diag.body("ProjectScriptsSection")
+         let scripts = store.inbox.projectScripts[project] ?? []
+         Section {
+             if scripts.isEmpty {
+@@ -179,6 +181,7 @@ private struct ScriptRow: View {
+     let edit: () -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("ScriptRow")
+         HStack(spacing: 10) {
+             Image(systemName: script.icon.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) == nil ? nil : $0 } ?? "play.fill")
+                 .icon(.inline)
+@@ -247,6 +250,7 @@ struct ScriptEditorSheet: View {
+     @State private var iconPicker = false
+ 
+     var body: some View {
++        let _ = Diag.body("ScriptEditorSheet")
+         Form {
+             Section {
+                 TextField("Name", text: $draft.name, prompt: Text("Dev server"))
+diff --git a/macos/Sources/Features/Root/RootView.swift b/macos/Sources/Features/Root/RootView.swift
+index 849261ca1..a9549f78e 100644
+--- a/macos/Sources/Features/Root/RootView.swift
++++ b/macos/Sources/Features/Root/RootView.swift
+@@ -10,9 +10,10 @@ struct RootView: View {
+     private static let bothWidth = Theme.Metrics.threadMinWidth + PanelState.widthRange.lowerBound
+ 
+     var body: some View {
++        let _ = Diag.body("RootView")
+         let shell = store.shell
+         HStack(spacing: 0) {
+-            SidebarView(store: store)
++            Group { if Diag.off("sidebar") { Color.clear } else { SidebarView(store: store) } }
+                 .pane(minWidth: shell.sidebarWidth, maxWidth: shell.sidebarWidth)
+                 .frame(width: shell.sidebarVisible ? shell.sidebarWidth : 0, alignment: .trailing)
+                 .clipped()
+@@ -39,7 +40,7 @@ struct RootView: View {
+                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { store.panels.columnHeight = $0 }
+         }
+         .overlay(alignment: .topTrailing) {
+-            if shell.route == .thread {
++            if shell.route == .thread, !Diag.off("toggles") {
+                 PanelToggles(store: store)
+             }
+         }
+@@ -50,28 +51,12 @@ struct RootView: View {
+         .ignoresSafeArea(.container, edges: .top)
+         .toolbar {
+             ToolbarItem(placement: .navigation) {
+-                WindowChrome(store: store)
++                if !Diag.off("chrome") { WindowChrome(store: store) }
+             }
+             .sharedBackgroundVisibility(.hidden)
+         }
+         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+-        .alert(shell.confirmation.map { Self.prompt($0).title } ?? "", isPresented: confirmationShown, presenting: shell.confirmation) { confirmation in
+-            let prompt = Self.prompt(confirmation)
+-            Button(prompt.action, role: prompt.role) { store.confirm(confirmation) }
+-            Button("Cancel", role: .cancel) { shell.confirmation = nil }
+-        } message: { confirmation in
+-            Text(Self.prompt(confirmation).message)
+-        }
+-        .sheet(isPresented: snoozeShown) {
+-            CustomSnoozeSheet(store: store, threads: shell.snoozeTargets)
+-        }
+-        .sheet(isPresented: onboardingShown) {
+-            OnboardingView(store: store)
+-                .interactiveDismissDisabled()
+-        }
+-        .sheet(isPresented: Bindable(shell).cloneShown) {
+-            CloneRepositorySheet(store: store)
+-        }
++        .modifier(WindowSheets(root: self, shell: shell))
+         .themeRoot()
+         .onAppear { PageCommands.install(store) }
+         .transaction { $0.disablesAnimations = true }
+@@ -87,26 +72,26 @@ struct RootView: View {
+             .onEnded { _ in dragOrigin = nil }
+     }
+ 
+-    private var confirmationShown: Binding<Bool> {
++    fileprivate var confirmationShown: Binding<Bool> {
+         Binding { store.shell.confirmation != nil } set: { if !$0 { store.shell.confirmation = nil } }
+     }
+ 
+-    private var snoozeShown: Binding<Bool> {
++    fileprivate var snoozeShown: Binding<Bool> {
+         Binding { !store.shell.snoozeTargets.isEmpty } set: { if !$0 { store.shell.snoozeTargets = [] } }
+     }
+ 
+-    private var onboardingShown: Binding<Bool> {
++    fileprivate var onboardingShown: Binding<Bool> {
+         Binding { store.needsOnboarding } set: { if !$0 { store.shell.dismissOnboarding() } }
+     }
+ 
+-    private struct ConfirmationPrompt {
++    fileprivate struct ConfirmationPrompt {
+         let title: String
+         let message: String
+         let action: String
+         let role: ButtonRole?
+     }
+ 
+-    private static func prompt(_ confirmation: ShellConfirmation) -> ConfirmationPrompt {
++    fileprivate static func prompt(_ confirmation: ShellConfirmation) -> ConfirmationPrompt {
+         let count = confirmation.threads.count
+         let noun = count == 1 ? "this thread" : "\(count) threads"
+         switch confirmation {
+@@ -156,10 +141,39 @@ struct RootView: View {
+     }
+ }
+ 
++private struct WindowSheets: ViewModifier {
++    let root: RootView
++    let shell: ShellState
++
++    func body(content: Content) -> some View {
++        let _ = Diag.body("WindowSheets")
++        if Diag.off("sheets") { content } else { content
++        .alert(shell.confirmation.map { RootView.prompt($0).title } ?? "", isPresented: root.confirmationShown, presenting: shell.confirmation) { confirmation in
++            let prompt = RootView.prompt(confirmation)
++            Button(prompt.action, role: prompt.role) { root.store.confirm(confirmation) }
++            Button("Cancel", role: .cancel) { shell.confirmation = nil }
++        } message: { confirmation in
++            Text(RootView.prompt(confirmation).message)
++        }
++        .sheet(isPresented: root.snoozeShown) {
++            CustomSnoozeSheet(store: root.store, threads: shell.snoozeTargets)
++        }
++        .sheet(isPresented: root.onboardingShown) {
++            OnboardingView(store: root.store)
++                .interactiveDismissDisabled()
++        }
++        .sheet(isPresented: Bindable(shell).cloneShown) {
++            CloneRepositorySheet(store: root.store)
++        }
++        }
++    }
++}
++
+ private struct MainColumn: View {
+     let store: StudioStore
+ 
+     var body: some View {
++        let _ = Diag.body("MainColumn")
+         let shell = store.shell
+         let collapsed = shell.chromeTrailing + WindowChrome.separation
+         let leading = shell.sidebarVisible ? 16 : collapsed
+@@ -168,21 +182,23 @@ private struct MainColumn: View {
+             HStack(spacing: 0) {
+                 if !panels.rightPanelCovers {
+                     VStack(alignment: .leading, spacing: 0) {
++                        if Diag.off("header") { Color.clear.frame(height: 52) } else {
+                         ThreadHeaderBar(store: store, leadingInset: leading, trailingInset: panels.rightPanelOpen ? 10 : Theme.Metrics.trailingChromeInset)
+                             .zIndex(1)
+-                        ThreadView(store: store, leadingInset: 0)
++                        }
++                        Group { if Diag.off("threadview") { Color.clear } else { ThreadView(store: store, leadingInset: 0) } }
+                             .focusRegionFrame(.timeline, in: shell)
+                         if panels.terminalOpen {
+                             TerminalDrawerView(store: store)
+                                 .focusRegionFrame(.terminal, in: shell)
+                         }
+                     }
+-                    .overlay { PreviewMiniPlayerView(store: store) }
+-                    .overlay(alignment: .top) { NoticeStack(store: store) }
++                    .overlay { if !Diag.off("notices") { PreviewMiniPlayerView(store: store) } }
++                    .overlay(alignment: .top) { if !Diag.off("notices") { NoticeStack(store: store) } }
+                     .pane(minWidth: Theme.Metrics.threadMinWidth)
+                 }
+                 if panels.rightPanelOpen {
+-                    RightPanelView(store: store)
++                    Group { if Diag.off("panelcontent") { Color.clear.frame(width: 380) } else { RightPanelView(store: store) } }
+                         .focusRegionFrame(.rightPanel, in: shell)
+                         .layoutPriority(1)
+                 }
+@@ -203,6 +219,7 @@ private struct PaletteLayer: View {
+     let store: StudioStore
+ 
+     var body: some View {
++        let _ = Diag.body("PaletteLayer")
+         if let page = store.shell.palette {
+             ZStack(alignment: .top) {
+                 Color.black.opacity(0.001)
+@@ -221,6 +238,7 @@ struct WindowChrome: View {
+     let store: StudioStore
+ 
+     var body: some View {
++        let _ = Diag.body("WindowChrome")
+         HStack(spacing: 0) {
+             ChromeIconButton(store.hint(store.shell.sidebarVisible ? "Hide Sidebar" : "Show Sidebar", "sidebar.toggle"), symbol: "sidebar.leading", fitted: true) {
+                 store.toggleSidebar()
+@@ -286,6 +304,7 @@ struct NoticeStack: View {
+     let store: StudioStore
+ 
+     var body: some View {
++        let _ = Diag.body("NoticeStack")
+         VStack(spacing: 8) {
+             ToastLayer(store: store)
+             ComputerUseBar(store: store)
+@@ -314,6 +333,7 @@ struct ToastLayer: View {
+     @State private var leaving = false
+ 
+     var body: some View {
++        let _ = Diag.body("ToastLayer")
+         ZStack {
+             if let shown {
+                 ToastView(notice: shown) { store.dismissNotice() }
+@@ -353,6 +373,7 @@ struct ToastView: View {
+     let dismiss: () -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("ToastView")
+         HStack(alignment: .firstTextBaseline, spacing: 10) {
+             Image(systemName: notice.level.symbol)
+                 .icon(.control)
+@@ -389,6 +410,7 @@ struct CustomSnoozeSheet: View {
+     @State private var until = Date.now.addingTimeInterval(2 * 3_600)
+ 
+     var body: some View {
++        let _ = Diag.body("CustomSnoozeSheet")
+         Form {
+             Section {
+                 DatePicker("Wake at", selection: $until, in: Date.now..., displayedComponents: [.date, .hourAndMinute])
+diff --git a/macos/Sources/Features/Root/ThreadHeaderBar.swift b/macos/Sources/Features/Root/ThreadHeaderBar.swift
+index 128aab707..6f700176c 100644
+--- a/macos/Sources/Features/Root/ThreadHeaderBar.swift
++++ b/macos/Sources/Features/Root/ThreadHeaderBar.swift
+@@ -10,8 +10,9 @@ struct ThreadHeaderBar: View {
+     @State private var hoveringTitle = false
+ 
+     var body: some View {
++        let _ = Diag.body("ThreadHeaderBar")
+         HStack(spacing: 8) {
+-            breadcrumb
++            if !Diag.off("breadcrumb") { breadcrumb }
+             Spacer(minLength: 12)
+             if store.conversation.info?.computer == .offered {
+                 Image(systemName: "desktopcomputer")
+@@ -19,12 +20,12 @@ struct ThreadHeaderBar: View {
+                     .help("This thread can use the computer")
+                     .accessibilityLabel("This thread can use the computer")
+             }
+-            if let project = store.focusedProject, store.inbox.project(project) != nil {
++            if !Diag.off("scripts"), let project = store.focusedProject, store.inbox.project(project) != nil {
+                 ProjectScriptsControl(store: store, project: project)
+             }
+-            OpenInEditorButton(store: store, enabled: store.workspacePath(for: store.focusedRow) != nil)
+-                .equatable()
+-            if let project = gitProject {
++            if !Diag.off("editor") { OpenInEditorButton(store: store, enabled: store.workspacePath(for: store.focusedRow) != nil)
++                .equatable() }
++            if !Diag.off("git"), let project = gitProject {
+                 GitActionsButton(store: store, project: project)
+                     .task(id: project) {
+                         if store.workspace.gitStatus[project] == nil {
+@@ -162,6 +163,7 @@ struct PanelToggles: View {
+     let store: StudioStore
+ 
+     var body: some View {
++        let _ = Diag.body("PanelToggles")
+         HStack(spacing: 4) {
+             ChromeIconButton(store.hint("Toggle Terminal", "terminal.toggle"), symbol: "terminal", isOn: store.panels.terminalOpen) {
+                 store.panels.toggleTerminal()
+diff --git a/macos/Sources/Features/Sidebar/ProjectFilter.swift b/macos/Sources/Features/Sidebar/ProjectFilter.swift
+index 0ff0562c2..cc76d3670 100644
+--- a/macos/Sources/Features/Sidebar/ProjectFilter.swift
++++ b/macos/Sources/Features/Sidebar/ProjectFilter.swift
+@@ -6,6 +6,7 @@ struct ProjectFilterButton: View {
+     @State private var open = false
+ 
+     var body: some View {
++        let _ = Diag.body("ProjectFilterButton")
+         Group {
+             if let project = store.inbox.project(store.inbox.projectFilter) {
+                 Button {
+@@ -36,6 +37,7 @@ struct ProjectFilterPopover: View {
+     @State private var highlighted = 0
+ 
+     var body: some View {
++        let _ = Diag.body("ProjectFilterPopover")
+         VStack(spacing: 0) {
+             TextField("Search projects…", text: $query)
+                 .textFieldStyle(.roundedBorder)
+@@ -97,6 +99,7 @@ private struct ProjectFilterRow: View {
+     @State private var hovering = false
+ 
+     var body: some View {
++        let _ = Diag.body("ProjectFilterRow")
+         Button(action: action) {
+             HStack(spacing: 8) {
+                 if let project {
+diff --git a/macos/Sources/Features/Sidebar/Sidebar+Snapshots.swift b/macos/Sources/Features/Sidebar/Sidebar+Snapshots.swift
+index 7d96818b1..a624d080d 100644
+--- a/macos/Sources/Features/Sidebar/Sidebar+Snapshots.swift
++++ b/macos/Sources/Features/Sidebar/Sidebar+Snapshots.swift
+@@ -131,6 +131,24 @@ extension SnapshotCatalog {
+                 store.shell.palette = .root
+                 return AnyView(RootView(store: store))
+             },
++            SnapshotEntry(name: "narrow-1024-panel", size: CGSize(width: 1024, height: 677), focus: "t-active-1", updates: ShellFixtures.updates + ShellFixtures.focused) { store in
++                if !store.panels.rightPanelOpen { store.panels.toggleRightPanel() }
++                return AnyView(RootView(store: store))
++            },
++            SnapshotEntry(name: "narrow-760-panel", size: CGSize(width: 760, height: 532), focus: "t-active-1", updates: ShellFixtures.updates + ShellFixtures.focused) { store in
++                if !store.panels.rightPanelOpen { store.panels.toggleRightPanel() }
++                return AnyView(RootView(store: store))
++            },
++            SnapshotEntry(name: "narrow-1280-panel", size: CGSize(width: 1280, height: 800), focus: "t-active-1", updates: ShellFixtures.updates + ShellFixtures.focused) { store in
++                if !store.panels.rightPanelOpen { store.panels.toggleRightPanel() }
++                return AnyView(RootView(store: store))
++            },
++            SnapshotEntry(name: "narrow-760", size: CGSize(width: 760, height: 532), focus: "t-active-1", updates: ShellFixtures.updates + ShellFixtures.focused) { store in
++                AnyView(RootView(store: store))
++            },
++            SnapshotEntry(name: "narrow-draft", size: CGSize(width: 1024, height: 677), updates: ShellFixtures.updates) { store in
++                AnyView(RootView(store: store))
++            },
+             SnapshotEntry(name: "shell-window-page", size: CGSize(width: 1100, height: 640), updates: ShellFixtures.updates) { store in
+                 store.shell.route = .usage
+                 return AnyView(RootView(store: store))
+diff --git a/macos/Sources/Features/Sidebar/SidebarRows.swift b/macos/Sources/Features/Sidebar/SidebarRows.swift
+index d77f42616..97fdeccf9 100644
+--- a/macos/Sources/Features/Sidebar/SidebarRows.swift
++++ b/macos/Sources/Features/Sidebar/SidebarRows.swift
+@@ -9,6 +9,7 @@ struct StatusBadge: View {
+     @State private var attention = 0
+ 
+     var body: some View {
++        let _ = Diag.body("StatusBadge")
+         if let glyph = Self.glyph(row.status) {
+             HStack(spacing: 4) {
+                 if row.status == .working {
+@@ -81,6 +82,7 @@ struct JumpHint: View {
+     let number: Int
+ 
+     var body: some View {
++        let _ = Diag.body("JumpHint")
+         Text("⌘\(number)")
+             .font(.system(size: 10.5, weight: .medium))
+             .monospacedDigit()
+@@ -97,6 +99,7 @@ struct RowActionButton: View {
+     let action: () -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("RowActionButton")
+         Button(action: action) {
+             Image(systemName: symbol)
+                 .icon(.control, .primary)
+@@ -115,6 +118,7 @@ struct RowSnoozeMenu: View {
+     let ids: [String]
+ 
+     var body: some View {
++        let _ = Diag.body("RowSnoozeMenu")
+         Menu {
+             MenuNodes(nodes: ThreadActions.snoozeMenu(store, ids))
+         } label: {
+@@ -173,6 +177,7 @@ struct InboxRowView: View, Equatable {
+     }
+ 
+     var body: some View {
++        let _ = Diag.body("InboxRowView")
+         Group {
+             switch variant {
+             case .card: card
+@@ -422,6 +427,7 @@ private struct InboxRowHighlight<Content: View>: View {
+     @ViewBuilder let content: (Bool) -> Content
+ 
+     var body: some View {
++        let _ = Diag.body("InboxRowHighlight")
+         content(store.highlights(id))
+     }
+ }
+@@ -432,6 +438,7 @@ private struct InboxRowState: ViewModifier {
+     let hovering: Bool
+ 
+     func body(content: Content) -> some View {
++        let _ = Diag.body("InboxRowState")
+         let highlighted = store.highlights(row.id)
+         content
+             .accessibilityAddTraits(highlighted ? [.isButton, .isSelected] : .isButton)
+@@ -453,6 +460,7 @@ private struct ThreadRowMenu: View {
+     let pending: Bool
+ 
+     var body: some View {
++        let _ = Diag.body("ThreadRowMenu")
+         MenuNodes(nodes: nodes)
+     }
+ 
+@@ -468,6 +476,7 @@ private struct ThreadRowMenu: View {
+ 
+ struct UnreadDot: View {
+     var body: some View {
++        let _ = Diag.body("UnreadDot")
+         Circle()
+             .fill(Theme.primary)
+             .frame(width: 6, height: 6)
+@@ -484,6 +493,7 @@ struct InlineRenameField: View {
+     @FocusState private var focused: Bool
+ 
+     var body: some View {
++        let _ = Diag.body("InlineRenameField")
+         TextField("Thread title", text: $text)
+             .textFieldStyle(.plain)
+             .font(.system(size: 13, weight: .medium))
+@@ -516,6 +526,7 @@ struct DraftRow: View {
+     let store: StudioStore
+ 
+     var body: some View {
++        let _ = Diag.body("DraftRow")
+         if store.shell.route == .thread, store.conversation.selectedID == nil {
+             row
+         }
+@@ -553,6 +564,7 @@ struct ShelfHeader: View {
+     let toggle: () -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("ShelfHeader")
+         Button(action: toggle) {
+             HStack(spacing: 6) {
+                 Image(systemName: expanded ? "chevron.down" : "chevron.right")
+@@ -586,6 +598,7 @@ private struct PinnedDropTarget: ViewModifier {
+     }
+ 
+     func body(content: Content) -> some View {
++        let _ = Diag.body("PinnedDropTarget")
+         content
+             .overlay(alignment: .top) {
+                 if target == key {
+@@ -622,6 +635,7 @@ struct PullRequestBadge: View {
+     let open: () -> Void
+ 
+     var body: some View {
++        let _ = Diag.body("PullRequestBadge")
+         let (symbol, tint) = style
+         Button(action: open) {
+             HStack(spacing: 3) {
+diff --git a/macos/Sources/Features/Sidebar/SidebarView.swift b/macos/Sources/Features/Sidebar/SidebarView.swift
+index fa3c7a8a7..eb64a9428 100644
+--- a/macos/Sources/Features/Sidebar/SidebarView.swift
++++ b/macos/Sources/Features/Sidebar/SidebarView.swift
+@@ -10,6 +10,7 @@ struct SidebarView: View {
+     @State private var dropTarget: String?
+ 
+     var body: some View {
++        let _ = Diag.body("SidebarView")
+         VStack(spacing: 0) {
+             searchRow
+                 .padding(.top, Theme.Metrics.titlebarHeight)
+@@ -190,6 +191,7 @@ struct SidebarSearchField: View {
+     let onKey: (SearchKey) -> Bool
+ 
+     var body: some View {
++        let _ = Diag.body("SidebarSearchField")
+         HStack(spacing: 6) {
+             Image(systemName: "magnifyingglass")
+                 .icon(.inline, .secondary)
+@@ -224,6 +226,7 @@ struct SearchResultsList: View {
+     let highlighted: Int
+ 
+     var body: some View {
++        let _ = Diag.body("SearchResultsList")
+         let results = store.inbox.searchEntries
+         ScrollViewReader { proxy in
+             ScrollView {
+@@ -271,6 +274,7 @@ struct SearchResultRow: View {
+     let highlighted: Bool
+ 
+     var body: some View {
++        let _ = Diag.body("SearchResultRow")
+         HStack(alignment: .top, spacing: 8) {
+             ProjectTile(project: store.inbox.project(entry.project), size: 14)
+                 .padding(.top, 2)
+@@ -344,6 +348,7 @@ struct EmptyInbox: View {
+     let store: StudioStore
+ 
+     var body: some View {
++        let _ = Diag.body("EmptyInbox")
+         Text(message)
+             .font(.system(size: 12))
+             .foregroundStyle(Theme.secondaryText)
+@@ -366,6 +371,7 @@ struct NoProjectsSidebar: View {
+     let store: StudioStore
+ 
+     var body: some View {
++        let _ = Diag.body("NoProjectsSidebar")
+         VStack(spacing: 10) {
+             Image(systemName: "folder")
+                 .icon(.display, .secondary)
+@@ -390,6 +396,7 @@ struct UndoNotice: View {
+     let store: StudioStore
+ 
+     var body: some View {
++        let _ = Diag.body("UndoNotice")
+         HStack(spacing: 8) {
+             Text(undo.label)
+                 .font(.system(size: 12))
+@@ -420,6 +427,7 @@ private struct SidebarFooter: View {
+     @Environment(\.openSettings) private var openSettings
+ 
+     var body: some View {
++        let _ = Diag.body("SidebarFooter")
+         HStack(spacing: 0) {
+             if store.shell.route != .thread {
+                 Button {
+@@ -453,6 +461,7 @@ private struct AddProjectMenu: View {
+     @State private var hovering = false
+ 
+     var body: some View {
++        let _ = Diag.body("AddProjectMenu")
+         Menu {
+             Button("Open Folder…") { store.addProjectInteractively() }
+             Button("Clone Repository…") { store.shell.cloneShown = true }
+diff --git a/macos/Sources/Features/Studio/ConversationStore.swift b/macos/Sources/Features/Studio/ConversationStore.swift
+index b7e0e886b..fbe9db315 100644
+--- a/macos/Sources/Features/Studio/ConversationStore.swift
++++ b/macos/Sources/Features/Studio/ConversationStore.swift
+@@ -442,6 +442,7 @@ final class ConversationStore {
+         let info = Self.continued(info, previous: infoCache[thread])
+         infoCache[thread] = info
+         guard thread == self.thread, self.info != info else { return }
++        Diag.event("info", "\(self.info.map { "\($0)" } ?? "nil") => \(info)")
+         self.info = info
+     }
+ 
+diff --git a/macos/Sources/Features/Studio/StudioStore.swift b/macos/Sources/Features/Studio/StudioStore.swift
+index cd6eb9d87..079826cb6 100644
+--- a/macos/Sources/Features/Studio/StudioStore.swift
++++ b/macos/Sources/Features/Studio/StudioStore.swift
+@@ -144,6 +144,7 @@ final class StudioStore {
+     func receive(_ updates: [Update]) {
+         ticks += 1
+         appliedUpdates += updates.count
++        Diag.event("core", updates.map { String(String(describing: $0).prefix(34)) }.joined(separator: " | "))
+         for update in updates {
+             apply(update)
+         }
