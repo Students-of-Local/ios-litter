@@ -1,0 +1,647 @@
+diff --git a/macos/Sources/App/AppDelegate.swift b/macos/Sources/App/AppDelegate.swift
+index fc87b2ca0..de5113fb1 100644
+--- a/macos/Sources/App/AppDelegate.swift
++++ b/macos/Sources/App/AppDelegate.swift
+@@ -133,6 +133,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
+         false
+     }
+ 
++    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
++        guard let window = store.mainWindow, !window.isVisible, !window.isMiniaturized else { return true }
++        window.makeKeyAndOrderFront(nil)
++        return false
++    }
++
+     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+         guard automation.isEmpty else { return .terminateNow }
+         if Self.quitShortcutPressed() {
+diff --git a/macos/Sources/App/ShellSmoke.swift b/macos/Sources/App/ShellSmoke.swift
+index 36f329034..f1e824e13 100644
+--- a/macos/Sources/App/ShellSmoke.swift
++++ b/macos/Sources/App/ShellSmoke.swift
+@@ -30,6 +30,8 @@ final class ShellSmoke {
+     private var vimResult: [Bool] = []
+     private var vimCursor: String?
+     private var vimRegion: FocusRegion?
++    private weak var shownComposer: NSTextView?
++    private var menuCurrent = false
+ 
+     init(store: StudioStore) {
+         self.store = store
+@@ -171,7 +173,7 @@ final class ShellSmoke {
+                 guard let row = smoke.store.inbox.thread(smoke.second), row.status != .working else { return false }
+                 return smoke.store.focusedThread != smoke.second || SmokeModel.reply(smoke.store.conversation.items, after: Self.second) != nil
+             }),
+-        ] + composerSteps() + keyboardSteps() + columnSteps() + [
++        ] + composerSteps() + windowSteps() + [menuStep()] + keyboardSteps() + columnSteps() + [
+             Step(name: "pin both", act: { $0.store.inbox.setPinned([$0.thread, $0.second], true) }, done: { smoke in
+                 smoke.store.inbox.sections.pinned.count == 2
+             }),
+@@ -265,6 +267,47 @@ extension ShellSmoke {
+         ]
+     }
+ 
++    private func windowSteps() -> [Step] {
++        let unsent = "typed before closing"
++        var steps = [
++            Step(name: "text typed before the window closes", act: { smoke in
++                smoke.store.dispatch("chat.newTab")
++                smoke.store.conversation.composer(project: smoke.project).text = unsent
++            }, done: { smoke in
++                smoke.shownComposer = smoke.store.mainWindow.flatMap(Screen.composer(in:))
++                return smoke.composerShows(unsent, in: nil)
++            }),
++        ]
++        let closings: [(String, @MainActor (ShellSmoke) -> Void)] = [
++            ("⌘W on a new thread", { $0.store.dispatch("thread.close") }),
++            ("the close button", { $0.store.mainWindow?.standardWindowButton(.closeButton)?.performClick(nil) }),
++        ]
++        for (way, close) in closings {
++            steps.append(Step(name: "\(way) puts the window away", act: close, done: { $0.store.mainWindow?.isVisible == false }))
++            steps.append(Step(name: "the Dock brings it back after \(way)", act: { _ in reopenApplication() }, done: { smoke in
++                guard let window = smoke.store.mainWindow, window.isVisible, let composer = Screen.composer(in: window) else { return false }
++                return composer === smoke.shownComposer && composer.string == unsent
++            }))
++        }
++        steps.append(Step(name: "clear the typed text", act: { $0.store.conversation.composer(project: $0.project).text = "" }, done: { smoke in
++            smoke.shownComposer?.string.isEmpty == true
++        }))
++        return steps
++    }
++
++    private func menuStep() -> Step {
++        Step(name: "the menu bar is current as soon as it opens", act: { smoke in
++            smoke.store.panels.toggleTerminal()
++            NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: NSApp.mainMenu)
++            let opened = Date.now.addingTimeInterval(0.2)
++            while Date.now < opened {
++                RunLoop.current.run(mode: .eventTracking, before: opened)
++            }
++            smoke.menuCurrent = smoke.menuItem("Hide Terminal") != nil
++            smoke.store.panels.toggleTerminal()
++        }, done: { $0.menuCurrent })
++    }
++
+     private func composerShows(_ text: String, in thread: String?) -> Bool {
+         guard let window = store.mainWindow, store.focusedThread == thread, let shown = Screen.composer(in: window) else { return false }
+         return shown.string == text && window.firstResponder === shown
+diff --git a/macos/Sources/App/Stress/StressSeed.swift b/macos/Sources/App/Stress/StressSeed.swift
+index 30d954713..d8ef1c105 100644
+--- a/macos/Sources/App/Stress/StressSeed.swift
++++ b/macos/Sources/App/Stress/StressSeed.swift
+@@ -197,13 +197,20 @@ func skipOnboarding(_ store: StudioStore, _ window: NSWindow) async throws {
+ }
+ 
+ @MainActor
+-func reopenMainWindow(_ store: StudioStore) async throws -> NSWindow {
++func reopenApplication() {
+     let reopen = NSAppleEventDescriptor(
+         eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEReopenApplication),
+         targetDescriptor: NSAppleEventDescriptor(processIdentifier: ProcessInfo.processInfo.processIdentifier),
+         returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID)
+     )
+     _ = try? reopen.sendEvent(options: [.noReply], timeout: 2)
++}
++
++@MainActor
++func reopenMainWindow(_ store: StudioStore) async throws -> NSWindow {
++    if visibleMainWindow(store) == nil {
++        reopenApplication()
++    }
+     return try await frontMainWindow(store, "the main window to reopen")
+ }
+ 
+diff --git a/macos/Sources/App/StudioCommands.swift b/macos/Sources/App/StudioCommands.swift
+index 7a2450c34..6d37f1502 100644
+--- a/macos/Sources/App/StudioCommands.swift
++++ b/macos/Sources/App/StudioCommands.swift
+@@ -44,16 +44,17 @@ struct MenuState: Equatable {
+ 
+ @MainActor
+ final class CommandRefresh: ObservableObject {
+-    private static let coalescing = Duration.milliseconds(200)
++    private static let quiet = Duration.seconds(1)
+ 
+     private let store: StudioStore
+     private var known: Set<String> = []
+-    private var scheduled = false
++    private var pending: Task<Void, Never>?
+     private(set) var state = MenuState()
+ 
+     init(store: StudioStore) {
+         self.store = store
+         track()
++        NotificationCenter.default.addObserver(self, selector: #selector(menuOpened(_:)), name: NSMenu.didBeginTrackingNotification, object: nil)
+     }
+ 
+     func command(_ id: String) -> MenuCommand {
+@@ -66,16 +67,26 @@ final class CommandRefresh: ObservableObject {
+     }
+ 
+     private func schedule() {
+-        guard !scheduled else { return }
+-        scheduled = true
+-        Task { @MainActor [weak self] in
+-            try? await Task.sleep(for: Self.coalescing)
+-            self?.scheduled = false
+-            self?.track()
++        guard pending == nil else { return }
++        pending = Task {
++            var seen: MenuState?
++            while (try? await Task.sleep(for: Self.quiet)) != nil {
++                let next = snapshot()
++                if next == seen { return track() }
++                seen = next
++            }
++        }
++    }
++
++    @objc private func menuOpened(_ notification: Notification) {
++        if notification.object as? NSMenu === NSApp.mainMenu {
++            track()
+         }
+     }
+ 
+     private func track() {
++        pending?.cancel()
++        pending = nil
+         let next = withObservationTracking {
+             snapshot()
+         } onChange: { [weak self] in
+@@ -150,7 +161,7 @@ struct StudioCommands: Commands {
+             }
+         }
+         CommandGroup(replacing: .saveItem) {
+-            Button("Close Window") { NSApp.keyWindow?.performClose(nil) }
++            Button("Close Window") { store.closeWindow(NSApp.keyWindow) }
+                 .keyboardShortcut("w", modifiers: [.command, .shift])
+         }
+         CommandGroup(replacing: .undoRedo) {
+diff --git a/macos/Sources/Design/ShellComponents.swift b/macos/Sources/Design/ShellComponents.swift
+index 10e963b4d..0036401d4 100644
+--- a/macos/Sources/Design/ShellComponents.swift
++++ b/macos/Sources/Design/ShellComponents.swift
+@@ -153,14 +153,15 @@ struct MenuNode: Identifiable {
+     let id: String
+     var title = ""
+     var symbol: String?
++    var image: NSImage?
+     var destructive = false
+     var enabled = true
+     var checked = false
+     var detail: String?
+     let kind: Kind
+ 
+-    static func action(_ title: String, symbol: String? = nil, destructive: Bool = false, enabled: Bool = true, checked: Bool = false, detail: String? = nil, perform: @escaping @MainActor () -> Void) -> MenuNode {
+-        MenuNode(id: title, title: title, symbol: symbol, destructive: destructive, enabled: enabled, checked: checked, detail: detail, kind: .action(perform))
++    static func action(_ title: String, symbol: String? = nil, image: NSImage? = nil, destructive: Bool = false, enabled: Bool = true, checked: Bool = false, detail: String? = nil, perform: @escaping @MainActor () -> Void) -> MenuNode {
++        MenuNode(id: title, title: title, symbol: symbol, image: image, destructive: destructive, enabled: enabled, checked: checked, detail: detail, kind: .action(perform))
+     }
+ 
+     static func submenu(_ title: String, symbol: String? = nil, _ children: [MenuNode]) -> MenuNode {
+@@ -260,7 +261,7 @@ enum NativeMenu {
+ 
+     private static func decorated(_ item: NSMenuItem, _ node: MenuNode) -> NSMenuItem {
+         item.isEnabled = node.enabled
+-        item.image = node.symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: node.title) }
++        item.image = node.image ?? node.symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: node.title) }
+         return item
+     }
+ 
+@@ -291,6 +292,123 @@ struct AnchorView: NSViewRepresentable {
+     }
+ }
+ 
++struct SplitMenuButton: NSViewRepresentable {
++    enum Icon: Equatable {
++        case symbol(String)
++        case image(NSImage)
++
++        fileprivate var image: NSImage? {
++            switch self {
++            case .symbol(let name):
++                NSImage(systemSymbolName: name, accessibilityDescription: nil)?
++                    .withSymbolConfiguration(.init(pointSize: IconSize.inline.points, weight: .regular))
++            case .image(let image): image
++            }
++        }
++    }
++
++    struct Face: Equatable {
++        let title: String
++        let icon: Icon?
++        let name: String
++        let help: String
++    }
++
++    let face: Face
++    let primary: (@MainActor () -> Void)?
++    let menu: @MainActor () -> [MenuNode]
++
++    func makeNSView(context _: Context) -> SplitMenuControl {
++        SplitMenuControl()
++    }
++
++    func updateNSView(_ control: SplitMenuControl, context: Context) {
++        control.show(face, enabled: context.environment.isEnabled, primary: primary, menu: menu)
++    }
++
++    func sizeThatFits(_: ProposedViewSize, nsView control: SplitMenuControl, context _: Context) -> CGSize? {
++        control.intrinsicContentSize
++    }
++}
++
++final class SplitMenuControl: NSView {
++    private static let height: CGFloat = 20
++    private static let arrowWidth: CGFloat = 24
++    private static let padding: CGFloat = 11
++
++    private let main = NSButton()
++    private let arrow = NSButton()
++    private var face: SplitMenuButton.Face?
++    private var primary: (@MainActor () -> Void)?
++    private var menuNodes: (@MainActor () -> [MenuNode])?
++
++    init() {
++        super.init(frame: .zero)
++        for (button, action) in [(main, #selector(runPrimary)), (arrow, #selector(openMenu))] {
++            button.isBordered = false
++            button.target = self
++            button.action = action
++            button.contentTintColor = .secondaryLabelColor
++            addSubview(button)
++        }
++        main.font = .systemFont(ofSize: NSFont.systemFontSize)
++        main.imageHugsTitle = true
++        arrow.imagePosition = .imageOnly
++        arrow.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?
++            .withSymbolConfiguration(.init(pointSize: 9, weight: .bold))
++    }
++
++    @available(*, unavailable)
++    required init?(coder: NSCoder) {
++        nil
++    }
++
++    override var isFlipped: Bool { true }
++
++    override var intrinsicContentSize: NSSize {
++        NSSize(width: mainWidth + Self.arrowWidth, height: Self.height)
++    }
++
++    private var mainWidth: CGFloat {
++        ceil(main.intrinsicContentSize.width) + Self.padding
++    }
++
++    override func layout() {
++        super.layout()
++        main.frame = NSRect(x: 0, y: 0, width: bounds.width - Self.arrowWidth, height: bounds.height)
++        arrow.frame = NSRect(x: main.frame.maxX, y: 0, width: Self.arrowWidth, height: bounds.height)
++    }
++
++    func show(_ face: SplitMenuButton.Face, enabled: Bool, primary: (@MainActor () -> Void)?, menu: @escaping @MainActor () -> [MenuNode]) {
++        self.primary = primary
++        menuNodes = menu
++        main.isEnabled = enabled
++        arrow.isEnabled = enabled
++        guard face != self.face else { return }
++        self.face = face
++        main.title = face.title.isEmpty ? "" : "\u{2009}" + face.title
++        main.image = face.icon?.image
++        main.imagePosition = face.title.isEmpty ? .imageOnly : .imageLeading
++        main.setAccessibilityLabel(face.name)
++        arrow.setAccessibilityLabel("\(face.name), more actions")
++        main.toolTip = face.help
++        arrow.toolTip = face.help
++        needsLayout = true
++    }
++
++    @objc private func runPrimary() {
++        if let primary {
++            primary()
++        } else {
++            openMenu()
++        }
++    }
++
++    @objc private func openMenu() {
++        NativeMenu.popUp(menuNodes?() ?? [], below: self)
++    }
++}
++
+ struct CoreShortcut {
+     private struct Modifier {
+         let names: [String]
+diff --git a/macos/Sources/Features/Root/CommandDispatch.swift b/macos/Sources/Features/Root/CommandDispatch.swift
+index 3ff0f6b9a..4e58169f3 100644
+--- a/macos/Sources/Features/Root/CommandDispatch.swift
++++ b/macos/Sources/Features/Root/CommandDispatch.swift
+@@ -107,7 +107,7 @@ extension StudioStore {
+         case "thread.close":
+             if let window = NSApp.keyWindow, window !== mainWindow { return { window.performClose(nil) } }
+             guard !(onThread && panels.rightPanelOpen) else { return nil }
+-            guard shell.route == .thread, conversation.selectedID != nil else { return { self.mainWindow?.performClose(nil) } }
++            guard shell.route == .thread, conversation.selectedID != nil else { return { self.closeWindow(self.mainWindow) } }
+             return { self.closeThread() }
+         case "thread.recentNext": return { self.cycleRecent(1) }
+         case "thread.recentPrevious": return { self.cycleRecent(-1) }
+diff --git a/macos/Sources/Features/Root/EditorLauncher.swift b/macos/Sources/Features/Root/EditorLauncher.swift
+index b7278043a..36ce5d8df 100644
+--- a/macos/Sources/Features/Root/EditorLauncher.swift
++++ b/macos/Sources/Features/Root/EditorLauncher.swift
+@@ -62,40 +62,21 @@ struct OpenInEditorButton: View, Equatable {
+     var body: some View {
+         let favorite = EditorLauncher.favorite(favoriteID)
+         let title = favorite.map { "Open in \($0.name)" } ?? "Open in editor"
+-        Menu {
+-            if EditorLauncher.installed.isEmpty {
+-                Text("No installed editors found")
++        SplitMenuButton(face: .init(title: "Open", icon: favorite.map { .image($0.icon) }, name: title, help: title)) {
++            if let favorite {
++                open(with: favorite)
+             }
+-            ForEach(EditorLauncher.installed) { app in
+-                Button {
++        } menu: {
++            guard !EditorLauncher.installed.isEmpty else { return [.action("No installed editors found", enabled: false) {}] }
++            return EditorLauncher.installed.map { app in
++                .action("Open in \(app.name)", image: app.icon) {
+                     favoriteID = app.id
+                     open(with: app)
+-                } label: {
+-                    Label {
+-                        Text("Open in \(app.name)")
+-                    } icon: {
+-                        Image(nsImage: app.icon).accessibilityHidden(true)
+-                    }
+-                }
+-            }
+-        } label: {
+-            HStack(spacing: 5) {
+-                if let favorite {
+-                    Image(nsImage: favorite.icon).accessibilityHidden(true)
+                 }
+-                Text("Open")
+-            }
+-        } primaryAction: {
+-            if let favorite {
+-                open(with: favorite)
+             }
+         }
+-        .menuStyle(.button)
+-        .buttonStyle(.borderless)
+         .fixedSize()
+         .disabled(!enabled)
+-        .help(title)
+-        .accessibilityLabel(title)
+     }
+ 
+     private func open(with app: EditorApp) {
+diff --git a/macos/Sources/Features/Root/GitActions.swift b/macos/Sources/Features/Root/GitActions.swift
+index 8b3528979..52f090b4e 100644
+--- a/macos/Sources/Features/Root/GitActions.swift
++++ b/macos/Sources/Features/Root/GitActions.swift
+@@ -79,45 +79,35 @@ struct GitActionsButton: View {
+     var body: some View {
+         if let status = store.workspace.gitStatus[project], status.isRepo {
+             let action = GitPrimaryAction.resolve(status)
+-            Menu {
+-                Button("Commit…") { perform(.commit) }
+-                    .disabled(!GitPrimaryAction.canCommit(status))
+-                Button(status.upstream == nil ? "Publish Branch" : "Push") { perform(.push) }
+-                    .disabled(!GitPrimaryAction.canPush(status))
+-                Button("Pull") { perform(.pull) }
+-                    .disabled(!GitPrimaryAction.canPull(status))
+-                if GitPrimaryAction.canPull(status), status.ahead > 0 {
+-                    Button("Sync (Pull, then Push)") { perform(.sync) }
+-                }
+-                Divider()
+-                if let pull = status.pullRequest {
+-                    Button("View Pull Request #\(pull.number)") { perform(.viewPullRequest(pull.url)) }
+-                } else {
+-                    Button("Create Pull Request…") { perform(.createPullRequest) }
+-                        .disabled(!GitPrimaryAction.canCreatePullRequest(status))
+-                }
+-                if !status.hasRemote {
+-                    Button("Publish Repository…") { perform(.publish) }
+-                }
+-                Divider()
+-                Button("Refresh Status") { store.core.run { $0.gitStatus(project: project) } }
+-            } label: {
+-                HStack(spacing: 5) {
+-                    Image(systemName: action.label.symbol)
+-                        .icon(.inline)
+-                        .accessibilityHidden(true)
+-                    Text(action.label.title)
+-                }
+-            } primaryAction: {
+-                perform(action)
+-            }
+-            .menuStyle(.button)
+-            .buttonStyle(.borderless)
+-            .fixedSize()
+-            .help(GitPrimaryAction.hint(status))
+-            .accessibilityLabel("Git: \(action.label.title)")
+-            .accessibilityHint(GitPrimaryAction.hint(status))
++            let face = SplitMenuButton.Face(
++                title: action.label.title, icon: .symbol(action.label.symbol), name: "Git: \(action.label.title)", help: GitPrimaryAction.hint(status)
++            )
++            SplitMenuButton(face: face) { perform(action) } menu: { menu(status) }
++                .fixedSize()
++        }
++    }
++
++    private func menu(_ status: GitStatus) -> [MenuNode] {
++        var nodes: [MenuNode] = [
++            .action("Commit…", enabled: GitPrimaryAction.canCommit(status)) { perform(.commit) },
++            .action(status.upstream == nil ? "Publish Branch" : "Push", enabled: GitPrimaryAction.canPush(status)) { perform(.push) },
++            .action("Pull", enabled: GitPrimaryAction.canPull(status)) { perform(.pull) },
++        ]
++        if GitPrimaryAction.canPull(status), status.ahead > 0 {
++            nodes.append(.action("Sync (Pull, then Push)") { perform(.sync) })
++        }
++        nodes.append(.divider("pull-request"))
++        if let pull = status.pullRequest {
++            nodes.append(.action("View Pull Request #\(pull.number)") { perform(.viewPullRequest(pull.url)) })
++        } else {
++            nodes.append(.action("Create Pull Request…", enabled: GitPrimaryAction.canCreatePullRequest(status)) { perform(.createPullRequest) })
++        }
++        if !status.hasRemote {
++            nodes.append(.action("Publish Repository…") { perform(.publish) })
+         }
++        nodes.append(.divider("refresh"))
++        nodes.append(.action("Refresh Status") { store.core.run { $0.gitStatus(project: project) } })
++        return nodes
+     }
+ 
+     private func perform(_ action: GitPrimaryAction) {
+diff --git a/macos/Sources/Features/Root/KeyboardChords.swift b/macos/Sources/Features/Root/KeyboardChords.swift
+index e0dcac16d..97e66a183 100644
+--- a/macos/Sources/Features/Root/KeyboardChords.swift
++++ b/macos/Sources/Features/Root/KeyboardChords.swift
+@@ -62,9 +62,14 @@ extension StudioStore {
+         shell.route == .thread && shell.region == region && responder?.capturesKeys != true
+     }
+ 
++    private static var specificities: [String: Int] = [:]
++
+     static func specificity(_ when: String?) -> Int {
+         guard let when else { return 0 }
+-        return ChordClause.allCases.filter(when.asserts).count
++        if let known = specificities[when] { return known }
++        let clauses = ChordClause.allCases.filter(when.asserts).count
++        specificities[when] = clauses
++        return clauses
+     }
+ }
+ 
+diff --git a/macos/Sources/Features/Root/KeyboardFocus.swift b/macos/Sources/Features/Root/KeyboardFocus.swift
+index 9cff2a216..940a3eaa4 100644
+--- a/macos/Sources/Features/Root/KeyboardFocus.swift
++++ b/macos/Sources/Features/Root/KeyboardFocus.swift
+@@ -69,6 +69,20 @@ extension StudioStore {
+         NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("main") == true } ?? NSApp.mainWindow
+     }
+ 
++    func keepMainWindow() {
++        let button = mainWindow?.standardWindowButton(.closeButton)
++        button?.target = mainWindow
++        button?.action = #selector(NSWindow.putAway(_:))
++    }
++
++    func closeWindow(_ window: NSWindow?) {
++        if window === mainWindow {
++            window?.putAway(nil)
++        } else {
++            window?.performClose(nil)
++        }
++    }
++
+     var availableRegions: [FocusRegion] {
+         var regions: [FocusRegion] = []
+         if shell.sidebarVisible { regions.append(.sidebar) }
+@@ -179,6 +193,16 @@ extension StudioStore {
+     }
+ }
+ 
++extension NSWindow {
++    @objc func putAway(_ sender: Any?) {
++        if styleMask.contains(.fullScreen) {
++            performClose(sender)
++        } else {
++            orderOut(sender)
++        }
++    }
++}
++
+ extension NSView {
+     func firstDescendant<T: NSView>(_ type: T.Type) -> T? {
+         for child in subviews {
+diff --git a/macos/Sources/Features/Root/ProjectScriptsControl.swift b/macos/Sources/Features/Root/ProjectScriptsControl.swift
+index aacffc5df..4ac1665d9 100644
+--- a/macos/Sources/Features/Root/ProjectScriptsControl.swift
++++ b/macos/Sources/Features/Root/ProjectScriptsControl.swift
+@@ -23,56 +23,26 @@ struct ProjectScriptsControl: View {
+         let scripts = store.inbox.projectScripts[project] ?? []
+         let last = store.inbox.lastScript(project)
+         let preferred = scripts.first { $0.id == last } ?? scripts.first
+-        Group {
+-            if let preferred {
+-                Menu {
+-                    ForEach(scripts, id: \.id) { script in
+-                        Button {
+-                            store.runProjectScript(script, in: project)
+-                        } label: {
+-                            Text(script.name)
+-                            if let shortcut = CoreShortcut.display(script.keybinding) {
+-                                Text(shortcut)
+-                            }
+-                        }
+-                    }
+-                    Divider()
+-                    Button("Add Action…") { store.openProjectSettings(project) }
+-                    Button("Import from local-studio.json") { importScripts() }
+-                } label: {
+-                    HStack(spacing: 5) {
+-                        Image(systemName: preferred.symbol)
+-                            .icon(.inline)
+-                            .accessibilityHidden(true)
+-                        Text(preferred.name)
+-                            .lineLimit(1)
+-                    }
+-                } primaryAction: {
+-                    store.runProjectScript(preferred, in: project)
++        let name = preferred.map { "Run \($0.name)" } ?? "Project actions"
++        let face = SplitMenuButton.Face(
++            title: preferred?.name ?? "", icon: .symbol(preferred?.symbol ?? "play.fill"), name: name, help: preferred.map { "\(name): \($0.command)" } ?? name
++        )
++        SplitMenuButton(face: face, primary: preferred.map { script in { store.runProjectScript(script, in: project) } }, menu: { menu(scripts) })
++            .fixedSize()
++            .task(id: project) {
++                if store.inbox.projectScripts[project] == nil {
++                    store.inbox.loadProjectSettings(project)
+                 }
+-                .help("Run \(preferred.name): \(preferred.command)")
+-                .accessibilityLabel("Run \(preferred.name)")
+-            } else {
+-                Menu {
+-                    Button("Add Action…") { store.openProjectSettings(project) }
+-                    Button("Import from local-studio.json") { importScripts() }
+-                } label: {
+-                    Image(systemName: "play.fill")
+-                        .icon(.control)
+-                        .accessibilityHidden(true)
+-                }
+-                .help("Project actions")
+-                .accessibilityLabel("Project actions")
+-            }
+-        }
+-        .menuStyle(.button)
+-        .buttonStyle(.borderless)
+-        .fixedSize()
+-        .task(id: project) {
+-            if store.inbox.projectScripts[project] == nil {
+-                store.inbox.loadProjectSettings(project)
+             }
+-        }
++    }
++
++    private func menu(_ scripts: [ProjectScript]) -> [MenuNode] {
++        scripts.map { script in
++            .action(script.name, detail: CoreShortcut.display(script.keybinding)) { store.runProjectScript(script, in: project) }
++        } + (scripts.isEmpty ? [] : [.divider("scripts")]) + [
++            .action("Add Action…") { store.openProjectSettings(project) },
++            .action("Import from local-studio.json") { importScripts() },
++        ]
+     }
+ 
+     private func importScripts() {
+diff --git a/macos/Sources/Features/Root/RootView.swift b/macos/Sources/Features/Root/RootView.swift
+index a3b1b2b02..e8da8596d 100644
+--- a/macos/Sources/Features/Root/RootView.swift
++++ b/macos/Sources/Features/Root/RootView.swift
+@@ -73,7 +73,10 @@ struct RootView: View {
+             CloneRepositorySheet(store: store)
+         }
+         .themeRoot()
+-        .onAppear { PageCommands.install(store) }
++        .onAppear {
++            PageCommands.install(store)
++            store.keepMainWindow()
++        }
+         .transaction { $0.disablesAnimations = true }
+     }
+ 
+diff --git a/spec/README.md b/spec/README.md
+index 4aaf42a3b..48cb4efea 100644
+--- a/spec/README.md
++++ b/spec/README.md
+@@ -185,6 +185,8 @@ Checked today, but serving no law. The owner decides: name the law they serve, o
+ | A send the core rejects removes its bubble, and a thread the core cannot start stays unopened; either way the text and every attachment are back in the composer it was sent from. | `linux/src/smoke.rs:rejected_send` (a send to an unknown thread) and `unstarted` (a first prompt in an unknown project): the composer must hold the text and the attached note. Fails a build that restores the text alone, or nothing. Linux only |
+ | Every thread, and the new-thread view, keeps its own unsent text and attachments while the user looks at another one. | `linux/src/smoke.rs:keys`: the thread's composer holds terminal output, the new thread's typed text; after switching to the thread and back each must hold exactly its own. `macos/Sources/App/ShellSmoke.swift:composerSteps`: text typed into a new thread must be gone from the window's composer in an open thread, be back in the new thread, and the composer must have the keyboard each time (attachments are not checked there). Fails a build whose threads share one unsent text, or one that empties it on a switch. |
+ | On macOS, nothing is cut off at the window's sides, down to its smallest width: with both side panels open the right panel narrows first, and where it and the thread do not both fit it covers the thread until it is closed. | `macos/Sources/App/ShellSmoke.swift:columnSteps`, on the real window at 1 024 and 760 points with both side panels open: the sidebar must start at 0 with its own width, the right panel must end at the window's edge and be at least 320 wide, and the thread must lie between them with at least 354 or, at 760, not be there; closing the panel must bring it back (`columnsFill`). Fails a build that centres columns wider than the window, which cut 31 points off each side at 1 024. |
++| On macOS, closing the main window puts it away: a click on the Dock icon brings it back as it was, with the unsent text in it. | `macos/Sources/App/ShellSmoke.swift:windowSteps`: with text typed into a new thread, ⌘W and then the close button must each hide the window, and each time the reopen event the Dock sends must show it again with the same text view and the same text. Fails a build that lets macOS tear the window down, which built every view and every visited thread again. In full screen the window still closes for good (not checked). |
++| On macOS, the menu bar shows the current state as soon as it opens, though a closed one follows only once nothing has changed for a second. | `macos/Sources/App/ShellSmoke.swift:menuStep`: the terminal opens, the menu bar is told it opens, and within 0.2 s, less than that second, its item must read Hide Terminal. Fails a build that only waits for the quiet second. |
+ | Composer keys (Ctrl+T, vim `dw`/`dd`/`u`; on Linux, Ctrl+Z in a text field undoes its text and leaves the last thread action alone, and Up walks the sent prompts until the recalled one is edited), menus and shortcuts, copy as text, RTF and HTML, diff panel rendering. | `linux/src/smoke.rs:keys`, `macos/Sources/App/ShellSmoke.swift`, `macos/Sources/App/Stress/KeysHarness.swift`, `macos/Sources/Features/Conversation/ConversationSmoke.swift:copyChecks`, `macos/Sources/Features/Panels/PanelSmoke.swift:verify` |
+ 
+ ## Unchecked
