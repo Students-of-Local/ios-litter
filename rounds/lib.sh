@@ -31,7 +31,7 @@ names() { # label app: names for our own addresses in a sampled run
 }
 tree() { # patch [base]: put studio at that commit plus that patch, keeping build products
   [ -d "$GITHUB_WORKSPACE/studio" ] || git clone -q https://github.com/Students-of-Local/local-studio "$GITHUB_WORKSPACE/studio"
-  ( cd "$GITHUB_WORKSPACE/studio" && git fetch -q && git reset -q --hard && git clean -fdq -e macos/.build -e macos/Generated -e macos/build -e target && git checkout -q ${2:-f4f893b5f} && { [ ! -s "$R/$1.patch" ] || git apply "$R/$1.patch"; } && git add -A && echo "tree $1 $(git write-tree)" && git reset -q )
+  ( cd "$GITHUB_WORKSPACE/studio" && git fetch -q && git reset -q --hard && git clean -fdq -e macos/.build -e macos/Generated -e macos/build -e target && git checkout -q ${2:-2058c487a} && { [ ! -s "$R/$1.patch" ] || git apply "$R/$1.patch"; } && git add -A && echo "tree $1 $(git write-tree)" && git reset -q )
 }
 bench() { # label app offs [env...]
   local label=$1 name=$2 offs=$3; shift 3
