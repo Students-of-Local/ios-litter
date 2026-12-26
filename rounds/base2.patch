@@ -1,0 +1,1172 @@
+diff --git a/macos/Sources/App/ShellSmoke.swift b/macos/Sources/App/ShellSmoke.swift
+index 36f329034..fc2d6ac91 100644
+--- a/macos/Sources/App/ShellSmoke.swift
++++ b/macos/Sources/App/ShellSmoke.swift
+@@ -48,6 +48,7 @@ final class ShellSmoke {
+             guard let self, index < steps.count else { return }
+             let menu = menuShortcut("Show Terminal") ?? "missing"
+             Self.dump(NSApp.mainMenu).forEach { print($0) }
++            print("DIAG composer “\(store.mainWindow.flatMap(Screen.composer(in:))?.string ?? "none")” responder \(store.mainWindow.map(Screen.responder(in:)) ?? "none") thread \(store.focusedThread ?? "draft") query “\(store.inbox.query)” draft “\(store.conversation.composer(project: project).text)”")
+             finish(passed: false, "timed out at step \(steps[index].name) (Show Terminal shortcut: \(menu), bindings: \(store.pages.keybindings.count))")
+         }
+     }
+diff --git a/macos/Sources/App/Stress/Diag.swift b/macos/Sources/App/Stress/Diag.swift
+new file mode 100644
+index 000000000..9ac98f5f6
+--- /dev/null
++++ b/macos/Sources/App/Stress/Diag.swift
+@@ -0,0 +1,383 @@
++import AppKit
++import Darwin
++import Foundation
++import SwiftUI
++
++final class Sampler: @unchecked Sendable {
++    private let words = UnsafeMutablePointer<UInt>.allocate(capacity: 60_000_000)
++    private let starts = UnsafeMutablePointer<Int>.allocate(capacity: 400_001)
++    private let times = UnsafeMutablePointer<Double>.allocate(capacity: 400_000)
++    private var count = 0
++    private var used = 0
++    private var running = true
++    private static let spins = ProcessInfo.processInfo.environment["DIAG_SAMPLE"] == "spin"
++    private let main: thread_act_t
++    private let top: UInt
++    private let bottom: UInt
++
++    init() {
++        let pthread = pthread_self()
++        main = pthread_mach_thread_np(pthread)
++        top = UInt(bitPattern: pthread_get_stackaddr_np(pthread))
++        bottom = top - UInt(pthread_get_stacksize_np(pthread))
++        starts[0] = 0
++    }
++
++    func start() {
++        let thread = Thread { [self] in
++            var next = Diag.now
++            while running {
++                one()
++                next = max(next + 0.0007, Diag.now)
++                if Self.spins { while Diag.now < next {} } else { usleep(700) }
++            }
++        }
++        thread.qualityOfService = .userInteractive
++        thread.start()
++    }
++
++    private func one() {
++        guard count < 400_000, used < 59_990_000 else { return }
++        var state = arm_thread_state64_t()
++        var size = mach_msg_type_number_t(MemoryLayout<arm_thread_state64_t>.size / MemoryLayout<UInt32>.size)
++        let at = ProcessInfo.processInfo.systemUptime
++        guard thread_suspend(main) == KERN_SUCCESS else { return }
++        let got = withUnsafeMutablePointer(to: &state) { pointer in
++            pointer.withMemoryRebound(to: natural_t.self, capacity: Int(size)) { thread_get_state(main, ARM_THREAD_STATE64, $0, &size) }
++        }
++        var end = used
++        if got == KERN_SUCCESS {
++            words[end] = UInt(state.__pc) & 0x7FFF_FFFF_FFFF
++            words[end + 1] = UInt(state.__lr) & 0x7FFF_FFFF_FFFF
++            end += 2
++            var frame = UInt(state.__fp)
++            while frame > bottom, frame < top - 16, frame & 7 == 0, end - used < 1_500 {
++                let pointer = UnsafePointer<UInt>(bitPattern: frame)
++                guard let pointer else { break }
++                words[end] = pointer[1] & 0x7FFF_FFFF_FFFF
++                end += 1
++                let next = pointer[0]
++                if next <= frame { break }
++                frame = next
++            }
++        }
++        thread_resume(main)
++        times[count] = at
++        used = end
++        count += 1
++        starts[count] = end
++    }
++
++    func write(to folder: URL) {
++        running = false
++        usleep(20_000)
++        try? Data(bytes: words, count: used * 8).write(to: folder.appendingPathComponent("words.bin"))
++        try? Data(bytes: starts, count: (count + 1) * 8).write(to: folder.appendingPathComponent("starts.bin"))
++        try? Data(bytes: times, count: count * 8).write(to: folder.appendingPathComponent("times.bin"))
++        var unique = Set<UInt>(minimumCapacity: 60_000)
++        for index in 0..<used { unique.insert(words[index]) }
++        let list = unique.sorted()
++        let addresses = folder.appendingPathComponent("addresses.txt")
++        try? list.map { "0x" + String($0, radix: 16) }.joined(separator: "\n").write(to: addresses, atomically: true, encoding: .utf8)
++        let images = (0..<_dyld_image_count()).map { index in
++            "\(String(UInt(bitPattern: _dyld_get_image_header(index)), radix: 16)) \(String(cString: _dyld_get_image_name(index)))"
++        }
++        try? images.joined(separator: "\n").write(to: folder.appendingPathComponent("images.txt"), atomically: true, encoding: .utf8)
++        let symbols = folder.appendingPathComponent("symbols.txt")
++        FileManager.default.createFile(atPath: symbols.path, contents: nil)
++        let atos = Process()
++        atos.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
++        atos.arguments = ["-n", "/usr/bin/atos", "-p", "\(getpid())", "-f", addresses.path]
++        atos.standardOutput = try? FileHandle(forWritingTo: symbols)
++        try? atos.run()
++        atos.waitUntilExit()
++        print("DIAG \(count) samples, \(list.count) addresses, atos \(atos.terminationStatus)")
++    }
++}
++
++@MainActor
++enum Diag {
++    private static var events: [String] = []
++    private static var sampler: Sampler?
++    private static let folder = ProcessInfo.processInfo.environment["DIAG_OUT"].map { URL(fileURLWithPath: $0, isDirectory: true) }
++    private static var ring: [String] = []
++    private static var follow = 0
++
++    nonisolated static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
++
++    static func begin() {
++        guard folder != nil else { return }
++        if ProcessInfo.processInfo.environment["DIAG_SAMPLE"] != nil {
++            sampler = Sampler()
++            sampler?.start()
++        }
++        event("begin", "")
++        watch(ProcessInfo.processInfo.environment["DIAG_BODIES"] != nil)
++    }
++
++    static func event(_ kind: String, _ text: String, at: TimeInterval = now) {
++        guard folder != nil else { return }
++        events.append(String(format: "%.4f ", at) + kind + " " + text)
++    }
++
++    static func scroll(_ text: String) {
++        event("scroll", text)
++        if follow > 0 {
++            follow -= 1
++            print(String(format: "DIAG %.4f after: ", now) + text)
++        }
++        ring.append(String(format: "%.4f ", now) + text)
++        if ring.count > 24 { ring.removeFirst() }
++    }
++
++    static func short(_ why: String) {
++        print(String(format: "DIAG %.4f ", now) + why)
++        ring.forEach { print("DIAG   " + $0) }
++        ring = []
++        follow = 16
++    }
++
++    static func end() {
++        guard let folder else { return }
++        event("end", "")
++        watch(false)
++        flushBodies()
++        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
++        sampler?.write(to: folder)
++        try? events.joined(separator: "\n").write(to: folder.appendingPathComponent("events.txt"), atomically: true, encoding: .utf8)
++    }
++}
++
++extension Diag {
++    private static var bodies: [(at: TimeInterval, name: StaticString)] = []
++    private static var depth: [String: Int] = [:]
++    private static var watching = false
++
++    static func body(_ name: StaticString) {
++        if watching { bodies.append((now, name)) }
++    }
++
++    static func watch(_ on: Bool) { watching = on }
++
++    static func timed<Value>(_ name: String, _ kind: String, _ work: () -> Value) -> Value {
++        guard watching else { return work() }
++        let level = depth[name, default: 0]
++        depth[name] = level + 1
++        let start = now
++        let value = work()
++        depth[name] = level
++        if level == 0 {
++            let took = now - start
++            if took > 0.0002 { event("layout", String(format: "%.5f ", took) + kind + " " + name, at: start) }
++        }
++        return value
++    }
++
++    static func flushBodies() {
++        for entry in bodies { event("body", "\(entry.name)", at: entry.at) }
++        bodies = []
++    }
++}
++
++struct Timed: Layout {
++    let name: String
++
++    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
++        MainActor.assumeIsolated { Diag.timed(name, "size") { subviews.first?.sizeThatFits(proposal) ?? .zero } }
++    }
++
++    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
++        MainActor.assumeIsolated { Diag.timed(name, "place") { subviews.first?.place(at: bounds.origin, proposal: proposal) } }
++    }
++}
++
++extension View {
++    func timed(_ name: String) -> some View { Timed(name: name) { self } }
++}
++
++extension Diag {
++    nonisolated static let sentOn = ProcessInfo.processInfo.environment["DIAG_SENT"] != nil
++    nonisolated static let lab = ProcessInfo.processInfo.environment["DIAG_LAB"] != nil
++    nonisolated static let raw = ProcessInfo.processInfo.environment["DIAG_RAW"] != nil
++    static let offs = Set((ProcessInfo.processInfo.environment["DIAG_OFF"] ?? "").split(separator: ",").map(String.init))
++    static func off(_ name: String) -> Bool { offs.contains(name) }
++
++    private static var woke: TimeInterval?
++    private static var longest: TimeInterval = 0
++    static var mainCPU: TimeInterval { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1e9 }
++
++    static func watchPasses() {
++        let activities = CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue
++        let observer = CFRunLoopObserverCreateWithHandler(nil, activities, true, CFIndex.max) { _, activity in
++            MainActor.assumeIsolated {
++                if activity == .afterWaiting {
++                    woke = now
++                } else if let start = woke {
++                    longest = max(longest, now - start)
++                    woke = nil
++                }
++            }
++        }
++        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
++    }
++
++    static var instructions: Double {
++        var info = rusage_info_v4()
++        let got = withUnsafeMutablePointer(to: &info) { pointer in
++            pointer.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0) }
++        }
++        return got == 0 ? Double(info.ri_instructions) / 1e6 : -1
++    }
++
++    static var calibrations: [TimeInterval] = []
++
++    static func calibrate() {
++        let start = mainCPU
++        var value: UInt64 = 0x9E37_79B9_7F4A_7C15
++        for index in 0..<400_000 { value = (value ^ (value >> 30)) &* (0xBF58_476D_1CE4_E5B9 &+ UInt64(index)) }
++        if value == 0 { print("") }
++        calibrations.append(mainCPU - start)
++    }
++
++    static func calibration() -> TimeInterval {
++        let sorted = calibrations.sorted()
++        return sorted.isEmpty ? 0 : sorted[sorted.count / 2]
++    }
++
++    static func measure(_ name: String, _ count: Int, _ act: @MainActor (Int) async throws -> Void) async rethrows {
++        calibrations = []
++        var cpu: [TimeInterval] = []
++        var pass: [TimeInterval] = []
++        var work: [Double] = []
++        for index in 0..<count {
++            try? await Task.sleep(for: .milliseconds(40))
++            calibrate()
++            let instructionsBefore = instructions
++            let before = mainCPU
++            longest = 0
++            woke = nil
++            event("act", name)
++            let start = now
++            try await act(index)
++            let inline = now - start
++            try? await Task.sleep(for: .milliseconds(200))
++            cpu.append(mainCPU - before)
++            work.append(instructions - instructionsBefore)
++            pass.append(max(longest, inline))
++        }
++        let first = cpu.first ?? 0
++        print(String(format: "CAL %@ %.3f", name, calibration() * 1000))
++        let rest = cpu.dropFirst(min(4, count / 3)).sorted(), passes = pass.dropFirst(min(4, count / 3)).sorted()
++        let ms = { (value: TimeInterval) in String(format: "%6.1f", value * 1000) }
++        let some = work.dropFirst(min(4, count / 3)).sorted()
++        print(String(format: "INSTR %@ p50 %.1f mean %.1f first %.1f", name.replacingOccurrences(of: " ", with: "-"), some[some.count / 2], some.reduce(0, +) / Double(some.count), work[0]))
++        print("BENCH \(name.padding(toLength: 22, withPad: " ", startingAt: 0)) cpu p50 \(ms(rest[rest.count / 2])) max \(ms(rest[rest.count - 1])) first \(ms(first)) | longest pass p50 \(ms(passes[passes.count / 2])) max \(ms(passes[passes.count - 1]))")
++    }
++}
++
++extension View {
++    @ViewBuilder func offable<M: ViewModifier>(_ name: String, _ modifier: M) -> some View {
++        if Diag.off(name) { self } else { self.modifier(modifier) }
++    }
++
++    @ViewBuilder func columnMask<M: View>(@ViewBuilder _ content: () -> M) -> some View {
++        if Diag.off("mask") { self } else { mask(content) }
++    }
++
++    @ViewBuilder func softEdge() -> some View {
++        if Diag.off("edge") { self } else { scrollEdgeEffectStyle(.soft, for: .all) }
++    }
++}
++
++@MainActor
++enum GraphProfile {
++    private typealias OnGraph = @convention(c) (UnsafeRawPointer?) -> Void
++    private typealias Archive = @convention(c) (UnsafePointer<CChar>?) -> Void
++    static let on = ProcessInfo.processInfo.environment["DIAG_GRAPH"] != nil
++
++    private static func call(_ name: String) {
++        guard on else { return }
++        let framework = dlopen("/System/Library/PrivateFrameworks/AttributeGraph.framework/AttributeGraph", RTLD_NOW)
++        guard let symbol = dlsym(framework, name) else { return print("GRAPH no \(name)") }
++        unsafeBitCast(symbol, to: OnGraph.self)(nil)
++    }
++
++    static func start() {
++        call("AGGraphStartProfiling")
++        call("AGGraphResetProfile")
++    }
++
++    static func stop(_ name: String) {
++        guard on else { return }
++        call("AGGraphStopProfiling")
++        let framework = dlopen("/System/Library/PrivateFrameworks/AttributeGraph.framework/AttributeGraph", RTLD_NOW)
++        guard let symbol = dlsym(framework, "AGGraphArchiveJSON") else { return print("GRAPH no archive") }
++        name.withCString { unsafeBitCast(symbol, to: Archive.self)($0) }
++        print("GRAPH wrote \(name), tmp \(NSTemporaryDirectory())")
++    }
++}
++
++extension Diag {
++    private static var lastCommitted = ""
++    private(set) static var shorts: [(what: String, points: CGFloat)] = []
++    static var doing = ""
++
++    static func watchCommitted(_ window: NSWindow, _ store: StudioStore) {
++        let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, CFIndex.max) { _, _ in
++            MainActor.assumeIsolated {
++                guard store.conversation.thread != nil, let frame = store.shell.keys.frames[.timeline], let content = window.contentView, let root = content.superview,
++                      let hit = root.hitTest(NSPoint(x: frame.midX, y: content.bounds.height - frame.minY - 60)),
++                      let scroll = sequence(first: hit, next: \.superview).compactMap({ $0 as? NSScrollView }).last, let document = scroll.documentView else { return }
++                let clip = scroll.contentView.bounds
++                let height = document.frame.height
++                let bottom = scroll.contentInsets.bottom
++                let short = max(height + bottom - clip.maxY, 0)
++                let text = String(format: "short %.0f document %.0f clip %.0f..%.0f inset %.0f follows %@", short, height, clip.minY, clip.maxY, bottom, "\(store.conversation.followsEnd)")
++                guard text != lastCommitted else { return }
++                lastCommitted = text
++                event("committed", text)
++                if short > 2, store.conversation.followsEnd { shorts.append((doing, short)) }
++            }
++        }
++        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
++    }
++}
++
++extension Diag {
++    private typealias CopyLayer = @convention(c) (AnyObject, Selector, UnsafeMutableRawPointer?, UInt32, UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer?
++    private static var hooked: Set<ObjectIdentifier> = []
++    private static var clips: [ObjectIdentifier: NSScrollView] = [:]
++    private(set) static var sentShorts: [(what: String, points: CGFloat)] = []
++    private(set) static var sent = 0
++
++    static func hookLayers(_ window: NSWindow, _ store: StudioStore) {
++        let selector = Selector(("_copyRenderLayer:layerFlags:commitFlags:"))
++        func hook(_ type: AnyClass) {
++            guard hooked.insert(ObjectIdentifier(type)).inserted, let method = class_getInstanceMethod(type, selector) else { return }
++            let original = unsafeBitCast(method_getImplementation(method), to: CopyLayer.self)
++            let block: @convention(block) (AnyObject, UnsafeMutableRawPointer?, UInt32, UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer? = { layer, transaction, flags, commit in
++                MainActor.assumeIsolated { sending(layer, store) }
++                return original(layer, selector, transaction, flags, commit)
++            }
++            method_setImplementation(method, imp_implementationWithBlock(block))
++        }
++        hook(CALayer.self)
++        print("HOOK \(hooked.count) classes, method \(class_getInstanceMethod(CALayer.self, selector) != nil)")
++    }
++
++    static func follow(_ window: NSWindow, _ store: StudioStore) {
++        guard let frame = store.shell.keys.frames[.timeline], let content = window.contentView, let root = content.superview,
++              let hit = root.hitTest(NSPoint(x: frame.midX, y: content.bounds.height - frame.minY - 60)),
++              let scroll = sequence(first: hit, next: \.superview).compactMap({ $0 as? NSScrollView }).last, let layer = scroll.contentView.layer else { return }
++        clips = [ObjectIdentifier(layer): scroll]
++    }
++
++    private static func sending(_ layer: AnyObject, _ store: StudioStore) {
++        guard let scroll = clips[ObjectIdentifier(layer)], let document = scroll.documentView, let layer = layer as? CALayer else { return }
++        sent += 1
++        let height = document.layer?.frame.height ?? document.frame.height
++        let short = max(height + scroll.contentInsets.bottom - layer.bounds.maxY, 0)
++        event("sent", String(format: "short %.0f document %.0f clip %.0f..%.0f inset %.0f", short, height, layer.bounds.minY, layer.bounds.maxY, scroll.contentInsets.bottom))
++        if short > 2, store.conversation.followsEnd { sentShorts.append((doing, short)) }
++    }
++}
+diff --git a/macos/Sources/App/Stress/FrameMonitor.swift b/macos/Sources/App/Stress/FrameMonitor.swift
+index 4c9668363..6a3a689ca 100644
+--- a/macos/Sources/App/Stress/FrameMonitor.swift
++++ b/macos/Sources/App/Stress/FrameMonitor.swift
+@@ -17,7 +17,10 @@ final class FrameMonitor: NSObject {
+     private(set) var interval: TimeInterval = 1.0 / 60.0
+     var recording = false
+     var context = "" {
+-        didSet { watchdog.progress(context: context) }
++        didSet {
++            watchdog.progress(context: context)
++            if context != oldValue { Diag.event("do", context) }
++        }
+     }
+     var onFrame: () -> Void = {}
+ 
+@@ -32,7 +35,9 @@ final class FrameMonitor: NSObject {
+         origin = ProcessInfo.processInfo.systemUptime
+         attach(window: window)
+         watchdog.start { [weak self] posted, latency in
+-            guard let self, recording, latency > Self.stallThreshold else { return }
++            guard let self else { return }
++            if latency > 0.02 { Diag.event(recording ? "late" : "late-unrecorded", String(format: "%.4f ", latency) + context, at: posted) }
++            guard recording, latency > Self.stallThreshold else { return }
+             stalls.append(Lag(at: posted - origin, duration: latency, context: context))
+         }
+     }
+@@ -69,6 +74,7 @@ final class FrameMonitor: NSObject {
+             let delta = link.timestamp - last
+             frames.append(delta)
+             if delta > interval * 1.5 {
++                Diag.event("hitch", String(format: "%.4f", delta), at: last)
+                 hitches.append(Lag(at: elapsed(), duration: delta, context: context))
+             }
+         }
+diff --git a/macos/Sources/App/Stress/PopoverLab.swift b/macos/Sources/App/Stress/PopoverLab.swift
+new file mode 100644
+index 000000000..2f6841b93
+--- /dev/null
++++ b/macos/Sources/App/Stress/PopoverLab.swift
+@@ -0,0 +1,92 @@
++import AppKit
++import SwiftUI
++
++@MainActor
++@Observable
++final class PopoverLab {
++    static let shared = PopoverLab()
++    var shown: [String: Bool] = [:]
++    var count = 5
++    @ObservationIgnored let anchor = ViewAnchor()
++    @ObservationIgnored private var kept: (popover: NSPopover, controller: NSHostingController<AnyView>)?
++
++    func rows() -> [PickerRow] {
++        (0..<count).map { index in PickerRow(id: "row-\(index)", title: "Choice number \(index)", symbol: index % 2 == 0 ? "bolt" : nil, checked: index == 1) {} }
++    }
++
++    func toggleKept() {
++        guard let view = anchor.view else { return print("LAB no anchor") }
++        if let kept, kept.popover.isShown { return kept.popover.close() }
++        let panel = AnyView(PickerPanel(rows: rows(), width: 220) {})
++        let kept = kept ?? (NSPopover(), NSHostingController(rootView: panel))
++        if self.kept == nil {
++            kept.popover.behavior = .semitransient
++            kept.popover.contentViewController = kept.controller
++        }
++        self.kept = kept
++        kept.popover.show(relativeTo: view.bounds, of: view, preferredEdge: .maxY)
++    }
++
++    func toggleFresh(animates: Bool, empty: Bool) {
++        guard let view = anchor.view else { return print("LAB no anchor") }
++        if let kept, kept.popover.isShown { return kept.popover.close() }
++        let popover = NSPopover()
++        popover.behavior = .semitransient
++        popover.animates = animates
++        let controller = NSHostingController(rootView: empty ? AnyView(Color.clear.frame(width: 220, height: 200)) : AnyView(PickerPanel(rows: rows(), width: 220) {}))
++        popover.contentViewController = controller
++        kept = (popover, controller)
++        popover.show(relativeTo: view.bounds, of: view, preferredEdge: .maxY)
++    }
++
++    func toggleBare() {
++        guard let view = anchor.view else { return print("LAB no anchor") }
++        if let kept, kept.popover.isShown { return kept.popover.close() }
++        let popover = NSPopover()
++        popover.behavior = .semitransient
++        let controller = NSViewController()
++        controller.view = NSView(frame: NSRect(x: 0, y: 0, width: 220, height: 200))
++        popover.contentViewController = controller
++        kept = (popover, NSHostingController(rootView: AnyView(EmptyView())))
++        popover.show(relativeTo: view.bounds, of: view, preferredEdge: .maxY)
++    }
++
++    func reset() {
++        kept?.popover.close()
++        kept = nil
++    }
++
++    func binding(_ name: String) -> Binding<Bool> {
++        Binding { self.shown[name] ?? false } set: { self.shown[name] = $0 }
++    }
++}
++
++struct LabStaged<Content: View>: View {
++    let height: CGFloat
++    @ViewBuilder let content: Content
++    @State private var ready = false
++
++    var body: some View {
++        ZStack(alignment: .top) {
++            if ready { content }
++        }
++        .frame(height: height, alignment: .top)
++        .task { ready = true }
++    }
++}
++
++struct LabAnchors: View {
++    var body: some View {
++        let lab = PopoverLab.shared
++        Color.clear.frame(width: 20, height: 20)
++            .background(AnchorView(anchor: lab.anchor))
++            .popover(isPresented: lab.binding("now"), arrowEdge: .bottom) { PickerPanel(rows: lab.rows(), width: 220) {} }
++            .popover(isPresented: lab.binding("staged"), arrowEdge: .bottom) {
++                LabStaged(height: CGFloat(min(lab.count, 12)) * 30 + 34) { PickerPanel(rows: lab.rows(), width: 220) {} }.frame(width: 220)
++            }
++            .popover(isPresented: lab.binding("empty"), arrowEdge: .bottom) { Color.clear.frame(width: 220, height: 200) }
++            .popover(isPresented: lab.binding("texts"), arrowEdge: .bottom) {
++                VStack(alignment: .leading, spacing: 0) { ForEach(lab.rows()) { Text($0.title).frame(height: 30) } }.frame(width: 220)
++            }
++    }
++}
+diff --git a/macos/Sources/App/Stress/StressHarness.swift b/macos/Sources/App/Stress/StressHarness.swift
+index ebb004e0d..40ce77d0d 100644
+--- a/macos/Sources/App/Stress/StressHarness.swift
++++ b/macos/Sources/App/Stress/StressHarness.swift
+@@ -152,6 +152,7 @@ final class StressHarness: NSObject {
+             if try await !waitFor(1, { Screen.composerFocused(in: window) }) {
+                 record("launch focus", "after launch the composer is not focused; typing would go to \(Screen.responder(in: window))")
+             }
++            if ProcessInfo.processInfo.environment["DIAG_BENCH"] != nil { return try await bench(window) }
+             var seed = StressSeed(store: store)
+             try await seed.run { [weak self] text, _, thread in
+                 guard let self else { throw StressFailure("the harness went away") }
+@@ -163,6 +164,7 @@ final class StressHarness: NSObject {
+             }
+             try await Task.sleep(for: .seconds(1))
+             print("stress window \(Int(window.frame.width))×\(Int(window.frame.height)) key=\(window.isKeyWindow) active=\(NSApp.isActive) visible=\(window.occlusionState.contains(.visible))")
++            Diag.begin()
+             monitor.start(window: window)
+             monitor.onFrame = { [weak self] in self?.check() }
+             clickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+@@ -171,17 +173,21 @@ final class StressHarness: NSObject {
+             }
+             try await Task.sleep(for: .milliseconds(300))
+             monitor.recording = true
++            Diag.event("recording", "")
+             startTicks = store.ticks
+             startUpdates = store.appliedUpdates
+             let end = monitor.elapsed() + duration
+             while monitor.elapsed() < end {
+                 guard let window = visibleMainWindow(store) else { throw StressFailure("the main window disappeared") }
++                if Diag.sentOn { Diag.hookLayers(window, store) }
+                 try await perform(pick(), in: window)
+                 monitor.progress(ticks: store.ticks)
++                if actions.values.reduce(0, +) % 8 == 0 { Diag.calibrate() }
+                 try await pause()
+             }
+             try await settlePendings()
+             monitor.recording = false
++            Diag.event("stopped", "")
+             try await until("every sent turn to finish", sender.turnLimit + 5) {
+                 sender.check()
+                 monitor.progress(ticks: store.ticks)
+@@ -191,6 +197,7 @@ final class StressHarness: NSObject {
+                 KeyDriver.release(in: window)
+             }
+             monitor.stop()
++            Diag.end()
+             clickMonitor.map(NSEvent.removeMonitor)
+             finish()
+         } catch {
+@@ -201,6 +208,185 @@ final class StressHarness: NSObject {
+         }
+     }
+ 
++    // swiftlint:disable:next function_body_length
++    private func bench(_ window: NSWindow) async throws {
++        var seed = StressSeed(store: store)
++        try await seed.run()
++        window.setContentSize(NSSize(width: 1_024, height: 677))
++        try await Task.sleep(for: .seconds(1))
++        if let steps = ProcessInfo.processInfo.environment["DIAG_WARMUP"] {
++            await Warmup.run(store, Set(steps.split(separator: ",").map(String.init)))
++            try await Task.sleep(for: .seconds(1))
++            print("WARM responder \(Screen.responder(in: window))")
++        }
++        Diag.watchPasses()
++        Diag.begin()
++        let order = store.inbox.visibleOrder
++        print("BENCH threads \(order.count), rows \(store.conversation.rows.count), off \(Diag.offs.sorted().joined(separator: ","))")
++        if ProcessInfo.processInfo.environment["DIAG_REFLOW"] != nil {
++            window.setContentSize(NSSize(width: 1_024, height: 490))
++            try await Task.sleep(for: .milliseconds(600))
++            var frames = 0, visits = 0, worst: CGFloat = 0, bad = 0
++            var hit = false
++            monitor.onFrame = { [weak self] in
++                guard let self, let scroll = store.shell.probe.scroll, scroll.thread == store.conversation.selectedID, store.conversation.followsEnd else { return }
++                if scroll.distance > 2 {
++                    frames += 1
++                    worst = max(worst, scroll.distance)
++                    hit = true
++                }
++            }
++            monitor.start(window: window)
++            for thread in order { store.open(thread); try await Task.sleep(for: .milliseconds(400)) }
++            for index in 0..<24 {
++                store.open(order[index % order.count])
++                try await Task.sleep(for: .milliseconds(150))
++                Diag.event("toggle", "\(index)")
++                press(index % 4 == 0 ? "cmd+j" : index % 4 == 1 ? "cmd+b" : index % 4 == 2 ? "cmd+j" : "cmd+option+b", window)
++                try await Task.sleep(for: .milliseconds(200))
++                hit = false
++                Diag.event("visit", "\(index)")
++                store.open(order[(index + 1) % order.count])
++                visits += 1
++                try await Task.sleep(for: .milliseconds(250))
++                if hit { bad += 1 }
++            }
++            print("BENCH reflow: \(bad) of \(visits) visits drew \(frames) frames short of the end, at worst \(worst) pt")
++            Diag.end()
++            print("PASS bench")
++            store.stop()
++            exit(0)
++        }
++        if ProcessInfo.processInfo.environment["DIAG_TERM"] != nil {
++            for thread in order { store.open(thread); try await Task.sleep(for: .milliseconds(400)) }
++            Diag.watchCommitted(window, store)
++            Diag.hookLayers(window, store)
++            for height in [440, 490, 560, 677, 800] {
++                window.setContentSize(NSSize(width: 1_024, height: height))
++                try await Task.sleep(for: .milliseconds(500))
++                for thread in order {
++                    store.open(thread)
++                    try await Task.sleep(for: .milliseconds(400))
++                    Diag.follow(window, store)
++                    for (key, count) in [("cmd+j", 4), ("cmd+option+b", 2), ("cmd+b", 2)] {
++                        for index in 0..<count {
++                            Diag.doing = "\(key) \(index % 2) height \(height) thread \(thread.suffix(4))"
++                            Diag.event("toggle", Diag.doing)
++                            press(key, window)
++                            try await Task.sleep(for: .milliseconds(350))
++                        }
++                    }
++                }
++            }
++            print("BENCH short commits: \(Diag.shorts.count)")
++            print("BENCH sent layers: \(Diag.sent), short \(Diag.sentShorts.count)")
++            for (what, points) in Diag.sentShorts { print("BENCH sent short \(Int(points)) pt after \(what)") }
++            for (what, points) in Diag.shorts { print("BENCH short \(Int(points)) pt after \(what)") }
++            Diag.end()
++            print("PASS bench")
++            store.stop()
++            exit(0)
++        }
++        monitor.start(window: window)
++        Task { while true { monitor.progress(ticks: store.ticks); try? await Task.sleep(for: .seconds(1)) } }
++        try await Task.sleep(for: .milliseconds(300))
++        monitor.recording = true
++        Diag.event("recording", "")
++        if Diag.lab {
++            for thread in order { store.open(thread); try await Task.sleep(for: .milliseconds(400)); print("SEG --- thread \(store.focusedProject ?? "-")"); ViewLab.dumpControls(window) }
++            if ProcessInfo.processInfo.environment["DIAG_LAB"] == "seg" { store.stop(); exit(0) }
++            await ViewLab.run(store)
++            if ProcessInfo.processInfo.environment["DIAG_LAB"] != "popover" {
++                Diag.end()
++                print("PASS bench")
++                store.stop()
++                exit(0)
++            }
++            let lab = PopoverLab.shared
++            for count in [5, 12] {
++                lab.count = count
++                for name in ["now", "staged", "empty", "texts"] {
++                    await Diag.measure("\(count) \(name)", 16) { _ in lab.shown[name] = !(lab.shown[name] ?? false) }
++                }
++                await Diag.measure("\(count) fresh", 16) { _ in lab.toggleFresh(animates: true, empty: false) }
++                lab.reset()
++                await Diag.measure("\(count) still", 16) { _ in lab.toggleFresh(animates: false, empty: false) }
++                lab.reset()
++                await Diag.measure("\(count) freshempty", 16) { _ in lab.toggleFresh(animates: true, empty: true) }
++                lab.reset()
++                await Diag.measure("\(count) bare", 16) { _ in lab.toggleBare() }
++                lab.reset()
++                await Diag.measure("\(count) kept", 16) { _ in lab.toggleKept() }
++                lab.reset()
++            }
++            Diag.end()
++            print("PASS bench")
++            store.stop()
++            exit(0)
++        }
++        for (name, act) in ProcessInfo.processInfo.environment["DIAG_WARM"] == nil ? coldActions(window, order) : [] {
++            monitor.context = "cold " + name
++            await Diag.measure("cold " + name, 1) { _ in act() }
++            await Diag.measure("undo " + name, 1) { _ in act() }
++            await Diag.measure("again " + name, 1) { _ in act() }
++            await Diag.measure("undo " + name, 1) { _ in act() }
++        }
++        KeyDriver.release(in: window)
++        if ProcessInfo.processInfo.environment["DIAG_COLD"] != nil {
++            Diag.end()
++            print("PASS bench")
++            store.stop()
++            exit(0)
++        }
++        let same = order.filter { store.inbox.thread($0)?.project == store.inbox.thread(order[0])?.project }
++        for thread in order { store.open(thread); try await Task.sleep(for: .milliseconds(400)) }
++        GraphProfile.start()
++        await Diag.measure("switch", 24) { store.open(order[$0 % order.count]) }
++        GraphProfile.stop("switch.json")
++        if same.count > 1 { await Diag.measure("switch same project", 16) { store.open(same[$0 % same.count]) } }
++        GraphProfile.start()
++        await Diag.measure("draft and back", 16) { index in press(index % 2 == 0 ? "cmd+t" : "cmd+[", window) }
++        GraphProfile.stop("draft.json")
++        store.open(order[0])
++        await Diag.measure("sidebar", 16) { _ in press("cmd+b", window) }
++        GraphProfile.start()
++        await Diag.measure("right panel", 16) { _ in press("cmd+option+b", window) }
++        GraphProfile.stop("panel.json")
++        await Diag.measure("palette", 16) { _ in press("cmd+k", window) }
++        await Diag.measure("terminal", 12) { _ in press("cmd+j", window) }
++        await Diag.measure("model picker", 12) { _ in store.conversation.modelPickerPresented.toggle() }
++        store.focus(.composer)
++        await Diag.measure("click composer", 16) { [self] index in click(index % 2 == 0 ? .timeline : .composer, window) }
++        await Diag.measure("click sidebar", 16) { [self] _ in click(.sidebar, window) }
++        KeyDriver.flags(.control, in: window)
++        await Diag.measure("ctrl tab", 12) { [self] _ in press("ctrl+tab", window, hold: true) }
++        KeyDriver.release(in: window)
++        store.focus(.composer)
++        await Diag.measure("type", 30) { _ in KeyDriver.type("a", in: window) }
++        await Diag.measure("delete", 28) { _ in press("delete", window) }
++        Diag.end()
++        print("PASS bench")
++        store.stop()
++        exit(0)
++    }
++
++    private func coldActions(_ window: NSWindow, _ order: [String]) -> [(String, @MainActor () -> Void)] {
++        var other = false
++        return [
++            ("click composer", { [self] in other.toggle(); click(other ? .composer : .timeline, window) }),
++            ("switch", { [self] in other.toggle(); store.open(order[other ? 1 : 0]) }),
++            ("draft", { [self] in other.toggle(); press(other ? "cmd+[" : "cmd+t", window) }),
++            ("click sidebar", { [self] in click(.sidebar, window) }),
++            ("sidebar", { [self] in press("cmd+b", window) }),
++            ("right panel", { [self] in press("cmd+option+b", window) }),
++            ("palette", { [self] in press("cmd+k", window) }),
++            ("ctrl tab", { [self] in KeyDriver.flags(.control, in: window); press("ctrl+tab", window, hold: true); KeyDriver.release(in: window) }),
++            ("terminal", { [self] in press("cmd+j", window) }),
++            ("model picker", { [self] in store.conversation.modelPickerPresented.toggle() }),
++            ("f6", { [self] in press("f6", window) }),
++        ]
++    }
++
+     private func seedSend(_ text: String, in window: NSWindow, to thread: String?) async throws -> String {
+         guard let index = try await sender.send(text, in: window, to: thread) else { throw StressFailure("“\(text)” could not be sent through the composer") }
+         try await sender.reply(to: index)
+@@ -555,6 +741,7 @@ final class StressHarness: NSObject {
+         checkRows()
+         let thread = store.conversation.thread
+         if thread != previousThread {
++            Diag.scroll("now \(thread?.suffix(4) ?? "draft") rows \(store.conversation.rows.count) busy \(store.conversation.busy) sidebar \(store.shell.sidebarVisible) terminal \(store.panels.terminalOpen) panel \(store.panels.rightPanelOpen)")
+             if let previousThread, let top = lastTop[previousThread] {
+                 expectedTop[previousThread] = followedEnd.contains(previousThread) ? nil : top
+             }
+@@ -722,6 +909,7 @@ final class StressHarness: NSObject {
+         }
+         guard scrolled.contains(thread) else {
+             if scroll.distance > 2 {
++                Diag.short("\(thread) \(scroll.distance) short, after \(monitor.context)")
+                 record("not at bottom", "\(thread) shown \(Int(scroll.distance)) pt above the end (follows end \(store.conversation.followsEnd)), after \(monitor.context)")
+             }
+             return
+@@ -750,6 +938,7 @@ final class StressHarness: NSObject {
+     }
+ 
+     private func finish() {
++        print(String(format: "CAL stress %.3f", Diag.calibration() * 1000))
+         let interval = monitor.interval
+         let ms = { (value: TimeInterval) in String(format: "%.1f ms", value * 1000) }
+         let p99 = monitor.percentile(0.99)
+diff --git a/macos/Sources/App/Stress/StressSeed.swift b/macos/Sources/App/Stress/StressSeed.swift
+index 30d954713..da384a346 100644
+--- a/macos/Sources/App/Stress/StressSeed.swift
++++ b/macos/Sources/App/Stress/StressSeed.swift
+@@ -109,7 +109,7 @@ struct StressSeed {
+             sent += 1
+             let thread = try await deliver(prompt, project, nil, send)
+             prompts[thread] = prompt
+-            for _ in 1..<plan.turns {
++            for _ in 1..<(ProcessInfo.processInfo.environment["DIAG_SHORT"] == nil ? plan.turns : 1) {
+                 let text = Self.realPrompt(sent)
+                 sent += 1
+                 _ = try await deliver(text, project, thread, send)
+diff --git a/macos/Sources/App/Stress/ViewLab.swift b/macos/Sources/App/Stress/ViewLab.swift
+new file mode 100644
+index 000000000..fd59cb7f6
+--- /dev/null
++++ b/macos/Sources/App/Stress/ViewLab.swift
+@@ -0,0 +1,153 @@
++import AppKit
++import SwiftUI
++
++@MainActor
++@Observable
++final class ViewLab {
++    static let shared = ViewLab()
++    var make: (@MainActor (Int) -> AnyView)?
++    var count = 12
++
++    static func row(_ i: Int) -> HStack<TupleView<(Text, Spacer, Text)>> {
++        HStack { Text("Choice number \(i)"); Spacer(minLength: 0); Text("x") }
++    }
++
++    static let cases: [(String, @MainActor (Int) -> AnyView)] = [
++        ("clear", { _ in AnyView(Color.clear.frame(height: 20)) }),
++        ("text", { AnyView(Text("Choice number \($0)")) }),
++        ("text font", { AnyView(Text("Choice number \($0)").font(.system(size: 13)).foregroundStyle(Theme.text).lineLimit(1)) }),
++        ("symbol", { _ in AnyView(Image(systemName: "bolt")) }),
++        ("symbol icon", { _ in AnyView(Image(systemName: "bolt").icon(.inline, .primary)) }),
++        ("symbol icon hidden", { _ in AnyView(Image(systemName: "bolt").icon(.inline).opacity(0).accessibilityHidden(true)) }),
++        ("row", { AnyView(row($0)) }),
++        ("row vstack", { i in AnyView(VStack(alignment: .leading, spacing: 1) { row(i) }) }),
++        ("row help", { AnyView(row($0).help("help text")) }),
++        ("row onHover", { AnyView(row($0).onHover { _ in }) }),
++        ("row continuousHover", { AnyView(row($0).onContinuousHover { _ in }) }),
++        ("row tap", { AnyView(row($0).contentShape(Rectangle()).onTapGesture {}) }),
++        ("row button", { i in AnyView(Button {} label: { row(i) }.buttonStyle(.plain)) }),
++        ("row button disabled", { i in AnyView(Button {} label: { row(i) }.buttonStyle(.plain).disabled(false)) }),
++        ("row primitive", { i in AnyView(Button {} label: { row(i) }.buttonStyle(LabStyle())) }),
++        ("row a11y label", { AnyView(row($0).accessibilityLabel("label")) }),
++        ("row a11y 3", { AnyView(row($0).accessibilityLabel("label").accessibilityValue("value").accessibilityAddTraits(.isSelected)) }),
++        ("row a11y combine", { AnyView(row($0).accessibilityElement(children: .combine).accessibilityAddTraits(.isButton).accessibilityAction {}) }),
++        ("row a11y ignore", { AnyView(row($0).accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton).accessibilityLabel("x").accessibilityAction {}) }),
++        ("row contextMenu", { AnyView(row($0).contextMenu { Button("One") {}; Button("Two") {} }) }),
++        ("row surface", { AnyView(row($0).rowSurface(selected: false, hovering: false)) }),
++        ("row surface on", { AnyView(row($0).rowSurface(selected: true, hovering: false)) }),
++        ("row opacity", { AnyView(row($0).opacity(0.9)) }),
++        ("row background", { AnyView(row($0).background(Theme.hover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))) }),
++        ("row id", { AnyView(row($0).id($0)) }),
++        ("row frame", { AnyView(row($0).padding(.horizontal, 8).padding(.vertical, 5).frame(minHeight: 30)) }),
++        ("row focus", { AnyView(row($0).focusable().focusEffectDisabled()) }),
++        ("chrome button", { _ in AnyView(ChromeIconButton("Title", symbol: "bolt") {}) }),
++        ("composer icon", { _ in AnyView(ComposerIconButton(title: "Title", symbol: "bolt") {}) }),
++        ("chip", { _ in AnyView(ComposerChip(title: "Title")) }),
++        ("menu", { _ in AnyView(Menu { Button("One") {}; Button("Two") {}; Button("Three") {} } label: { Text("Open") } primaryAction: {}.menuStyle(.button).buttonStyle(.borderless).fixedSize()) }),
++        ("menu plain", { _ in AnyView(IconMenuButton(symbol: "plus", side: 26) { Button("One") {}; Button("Two") {} }) }),
++        ("tile", { _ in AnyView(ProjectTile(project: nil)) }),
++    ]
++
++    static func dumpControls(_ window: NSWindow) {
++        func walk(_ view: NSView) {
++            if let control = view as? NSSegmentedControl {
++                print("SEG \(type(of: control)) cell \(control.cell.map { "\(type(of: $0))" } ?? "-") frame \(control.frame) style \(control.segmentStyle.rawValue) tracking \(control.trackingMode.rawValue) size \(control.controlSize.rawValue) shape \(control.borderShape.rawValue) font \(control.font.map { "\($0)" } ?? "-") enabled \(control.isEnabled) distribution \(control.segmentDistribution.rawValue) fitting \(control.fittingSize) intrinsic \(control.intrinsicContentSize) super \(control.superview.map { "\(type(of: $0)) \($0.frame)" } ?? "-")")
++                for index in 0..<control.segmentCount {
++                    print("SEG   \(index) label \(control.label(forSegment: index) ?? "-") image \(control.image(forSegment: index).map { "\($0.size) template \($0.isTemplate)" } ?? "-") scaling \(control.imageScaling(forSegment: index).rawValue) width \(control.width(forSegment: index)) menu \(control.menu(forSegment: index).map { "\($0.items.map(\.title)) delegate \($0.delegate.map { "\(type(of: $0))" } ?? "-")" } ?? "-") indicator \(control.showsMenuIndicator(forSegment: index)) alignment \(control.alignment(forSegment: index).rawValue) enabled \(control.isEnabled(forSegment: index)) tooltip \(control.toolTip(forSegment: index) ?? "-")")
++                }
++                for key in ["bezelStyle", "_isBorderless", "showsBorderOnlyWhileMouseInside", "backgroundStyle"] where control.cell?.responds(to: Selector((key))) == true { print("SEG   \(key) \(control.cell?.value(forKey: key) ?? "nil")") }
++            }
++            view.subviews.forEach(walk)
++        }
++        if let content = window.contentView?.superview { walk(content) }
++    }
++
++    static func run(_ store: StudioStore) async {
++        let lab = shared
++        var base = 0.0
++        let single = ProcessInfo.processInfo.environment["DIAG_LAB"] == "singles"
++        lab.count = single ? 1 : 12
++        for (name, make) in single ? singles(store) : cases + labRows(store) {
++            var opens: [Double] = [], closes: [Double] = []
++            for _ in 0..<9 {
++                try? await Task.sleep(for: .milliseconds(25))
++                let before = Diag.mainCPU
++                Diag.event("act", "open \(name)")
++                lab.make = make
++                try? await Task.sleep(for: .milliseconds(90))
++                let shown = Diag.mainCPU
++                Diag.event("act", "close \(name)")
++                lab.make = nil
++                try? await Task.sleep(for: .milliseconds(60))
++                opens.append((shown - before) * 1000)
++                closes.append((Diag.mainCPU - shown) * 1000)
++            }
++            let first = opens[0]
++            opens = opens.dropFirst(2).sorted()
++            closes = closes.dropFirst(2).sorted()
++            if name == "clear" { base = opens[3] }
++            print(String(format: "LAB %@ open %.1f close %.1f first %.1f each %.2f", name.padding(toLength: 24, withPad: " ", startingAt: 0), opens[3], closes[3], first, (opens[3] - base) / Double(lab.count)))
++        }
++    }
++
++    static func labRows(_ store: StudioStore) -> [(String, @MainActor (Int) -> AnyView)] {
++        [
++            ("PICKER row", { i in labPicker(i, symbol: nil) }),
++            ("PICKER row symbol", { i in labPicker(i, symbol: "bolt") }),
++            ("PALETTE row", { i in labPalette(i) }),
++            ("LAUNCHER row", { i in labLauncher(i) }),
++            ("MODEL row", { i in labModel(i, store) }),
++        ]
++    }
++}
++
++private struct LabStyle: ButtonStyle {
++    func makeBody(configuration: Configuration) -> some View { configuration.label }
++}
++
++struct ViewLabHost: View {
++    var body: some View {
++        if let make = ViewLab.shared.make {
++            VStack(alignment: .leading, spacing: 0) {
++                ForEach(0..<ViewLab.shared.count, id: \.self) { make($0) }
++            }
++            .frame(width: ViewLab.shared.count == 1 ? 760 : 320)
++        }
++    }
++}
++
++extension ViewLab {
++    static func singles(_ store: StudioStore) -> [(String, @MainActor (Int) -> AnyView)] {
++        func rows(_ count: Int, _ symbol: Bool) -> [PickerRow] { (0..<count).map { index in PickerRow(id: "r\(index)", title: "Choice number \(index)", symbol: symbol ? "bolt" : nil, checked: index == 1) {} } }
++        let long = "Here is a paragraph with **bold** words and `code` in it, long enough to wrap over two or three lines of the column.\n\n- one item\n- another item\n\n```swift\nlet a = 1\nprint(a)\n```\n"
++        var all: [(String, @MainActor (Int) -> AnyView)] = [
++            ("clear", { _ in AnyView(Color.clear.frame(height: 20)) }),
++            ("scroll empty", { _ in AnyView(ScrollView { Text("x") }.frame(height: 200)) }),
++            ("scroll lazy", { _ in AnyView(ScrollView { LazyVStack { Text("x") } }.frame(height: 200)) }),
++            ("scroll lazy fixed", { _ in AnyView(ScrollView { LazyVStack { Text("x") } }.frame(maxHeight: 200).fixedSize(horizontal: false, vertical: true)) }),
++            ("scroll reader", { _ in AnyView(ScrollViewReader { _ in ScrollView { Text("x") }.frame(height: 200) }) }),
++            ("textfield", { _ in AnyView(TextField("Search", text: .constant("")).textFieldStyle(.plain)) }),
++            ("focusable keys", { _ in AnyView(Text("x").focusable().focusEffectDisabled().onKeyPress(phases: [.down, .repeat]) { _ in .ignored }) }),
++            ("toggle mini", { _ in AnyView(Toggle(isOn: .constant(true)) { Text("x") }.toggleStyle(.switch).controlSize(.mini)) }),
++            ("shadow card", { _ in AnyView(Text("x").frame(width: 300, height: 200).background(Theme.overlay, in: RoundedRectangle(cornerRadius: 14, style: .continuous)).shadow(color: Theme.shadow, radius: 24, y: 10)) }),
++            ("PICKER 5", { _ in AnyView(PickerPanel(rows: rows(5, false), width: 220) {}) }),
++            ("PICKER 12", { _ in AnyView(PickerPanel(rows: rows(12, true), width: 220) {}) }),
++            ("PICKER search", { _ in AnyView(PickerPanel(rows: rows(12, true), query: .constant(""), width: 220) {}) }),
++            ("MODEL PANEL", { _ in AnyView(ModelPickerPanel(store: store) {}) }),
++            ("PALETTE", { _ in AnyView(CommandPalette(store: store, page: .root)) }),
++            ("RIGHT PANEL", { _ in AnyView(RightPanelView(store: store).frame(width: 400, height: 500)) }),
++            ("HEADER", { _ in AnyView(ThreadHeaderBar(store: store, leadingInset: 16, trailingInset: 76).frame(width: 700)) }),
++            ("TOGGLES", { _ in AnyView(PanelToggles(store: store)) }),
++            ("CHROME", { _ in AnyView(WindowChrome(store: store)) }),
++            ("NOTICES", { _ in AnyView(NoticeStack(store: store)) }),
++            ("COMPOSER", { _ in AnyView(ComposerView(store: store).frame(width: 700)) }),
++            ("STRIP", { _ in AnyView(ThreadContextStrip(store: store).frame(width: 700)) }),
++            ("SIDEBAR", { _ in AnyView(SidebarView(store: store).frame(width: 272, height: 600)) }),
++            ("MARKDOWN", { _ in AnyView(MarkdownView(text: long).frame(width: 600)) }),
++        ]
++        for (index, row) in store.conversation.rows.enumerated() {
++            all.append(("ROW \(index) \(String(describing: row).prefix(14))", { _ in AnyView(TimelineRowView(row: row, store: store).frame(width: 700)) }))
++        }
++        return all
++    }
++}
+diff --git a/macos/Sources/App/Stress/Warmup.swift b/macos/Sources/App/Stress/Warmup.swift
+new file mode 100644
+index 000000000..a68de02e7
+--- /dev/null
++++ b/macos/Sources/App/Stress/Warmup.swift
+@@ -0,0 +1,46 @@
++import AppKit
++import SwiftUI
++
++@MainActor
++enum Warmup {
++    static func run(_ store: StudioStore, _ steps: Set<String>) async {
++        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: .borderless, backing: .buffered, defer: false)
++        window.isReleasedWhenClosed = false
++        func host(_ name: String, _ view: some View) async {
++            guard steps.contains(name) else { return }
++            let start = Diag.now
++            let hosting = NSHostingView(rootView: view)
++            hosting.frame = NSRect(x: 0, y: 0, width: 900, height: 700)
++            window.contentView = hosting
++            hosting.layoutSubtreeIfNeeded()
++            let laid = Diag.now
++            if steps.contains("draw"), let image = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) {
++                hosting.cacheDisplay(in: hosting.bounds, to: image)
++            }
++            print(String(format: "WARM %@ layout %.0f ms draw %.0f ms", name, (laid - start) * 1000, (Diag.now - laid) * 1000))
++            try? await Task.sleep(for: .milliseconds(30))
++        }
++        await host("panel", RightPanelView(store: store))
++        await host("palette", CommandPalette(store: store, page: .root))
++        await host("terminal", TerminalDrawerView(store: store))
++        if steps.contains("popover") {
++            let start = Diag.now
++            window.contentView = NSView(frame: NSRect(x: 0, y: 0, width: 100, height: 40))
++            window.alphaValue = 0
++            window.ignoresMouseEvents = true
++            window.orderBack(nil)
++            let popover = NSPopover()
++            popover.behavior = .applicationDefined
++            popover.animates = false
++            popover.contentViewController = NSHostingController(rootView: PickerPanel(rows: ThinkingMenu.rows(levels: ["low", "high"], current: "low") { _ in }, width: 220) {})
++            if let anchor = window.contentView { popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY) }
++            popover.contentViewController?.view.window?.alphaValue = 0
++            print("WARM popover shown \(popover.isShown) window \(popover.contentViewController?.view.window?.frame ?? .zero) key \(NSApp.keyWindow?.title ?? "none")")
++            popover.close()
++            print(String(format: "WARM popover %.0f ms", (Diag.now - start) * 1000))
++            try? await Task.sleep(for: .milliseconds(30))
++        }
++        window.contentView = nil
++        window.close()
++    }
++}
+diff --git a/macos/Sources/Design/PickerPanel.swift b/macos/Sources/Design/PickerPanel.swift
+index 8449d83eb..50db6c60a 100644
+--- a/macos/Sources/Design/PickerPanel.swift
++++ b/macos/Sources/Design/PickerPanel.swift
+@@ -360,3 +360,7 @@ extension PickerChipButton where Panel == PickerPanel {
+         }
+     }
+ }
++
++@MainActor func labPicker(_ i: Int, symbol: String?) -> AnyView {
++    AnyView(PickerRowView(row: PickerRow(id: "r\(i)", title: "Choice number \(i)", symbol: symbol, checked: i == 1) {}, highlighted: i == 2, hover: {}, activate: {}))
++}
+diff --git a/macos/Sources/Features/Conversation/ComposerControls.swift b/macos/Sources/Features/Conversation/ComposerControls.swift
+index b2054efbb..8921d1e27 100644
+--- a/macos/Sources/Features/Conversation/ComposerControls.swift
++++ b/macos/Sources/Features/Conversation/ComposerControls.swift
+@@ -817,3 +817,8 @@ struct BaseBranchButton: View {
+         }
+     }
+ }
++
++@MainActor func labModel(_ i: Int, _ store: StudioStore) -> AnyView {
++    guard let model = store.conversation.models.first else { return AnyView(Text("none")) }
++    return AnyView(ModelRow(model: model, selected: i == 0, favorite: false, hidden: false, jump: i + 1, select: {}, toggleFavorite: {}, toggleHidden: {}))
++}
+diff --git a/macos/Sources/Features/Conversation/ConversationView.swift b/macos/Sources/Features/Conversation/ConversationView.swift
+index 918b7f017..af381c6d0 100644
+--- a/macos/Sources/Features/Conversation/ConversationView.swift
++++ b/macos/Sources/Features/Conversation/ConversationView.swift
+@@ -259,6 +259,7 @@ private struct TimelineSlot: View, Equatable {
+ 
+ private final class ScrollTracker {
+     var distance: CGFloat = 0
++    var note = ""
+     var top: UInt64?
+     var phase: ScrollPhase = .idle
+ 
+@@ -316,10 +317,13 @@ private struct TimelineScroll: View {
+         .onScrollGeometryChange(for: CGFloat.self) { geometry in
+             let distance = max(geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY, 0)
+             tracker.distance = distance
++            tracker.note = "content \(Int(geometry.contentSize.width))x\(geometry.contentSize.height) container \(Int(geometry.containerSize.width))x\(geometry.containerSize.height) insets \(geometry.contentInsets.top)/\(geometry.contentInsets.bottom) offset \(geometry.contentOffset.y) visible \(geometry.visibleRect.minY)..\(geometry.visibleRect.maxY) raw \(geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY)"
++            if Diag.raw, thread == store.conversation.selectedID { let note = tracker.note, id = thread.suffix(4); MainActor.assumeIsolated { Diag.event("raw", "\(id) \(note)") } }
+             return distance
+         } action: { _, _ in
+             guard focused else { return }
+             let distance = tracker.distance
++            if thread == store.conversation.selectedID { Diag.scroll("distance \(distance) follows \(store.conversation.followsEnd) \(thread.suffix(4)) \(tracker.note)") }
+             store.shell.probe.scroll = ScrollProbe(thread: thread, distance: distance, top: ownScrollProbe?.top)
+             if tracker.userDriven {
+                 follow(distance < Self.followSlack)
+@@ -345,6 +349,10 @@ private struct TimelineScroll: View {
+                 position.scrollTo(id: cursor)
+             }
+         }
++        .onChange(of: Gated(live: current, value: current ? store.panels.terminalOpen : nil)) { old, new in
++            guard Diag.off("termA"), old.live, new.live else { return }
++            if conversation.followsEnd { position.scrollTo(edge: .bottom) }
++        }
+         .onScrollTargetVisibilityChange(idType: UInt64.self, threshold: 0.3) { ids in
+             updateCurrentAnchor(visible: ids)
+         }
+diff --git a/macos/Sources/Features/Panels/RightPanelView.swift b/macos/Sources/Features/Panels/RightPanelView.swift
+index f56485a34..755f6aeb5 100644
+--- a/macos/Sources/Features/Panels/RightPanelView.swift
++++ b/macos/Sources/Features/Panels/RightPanelView.swift
+@@ -624,3 +624,7 @@ private struct AgentRow: View {
+         return ("checkmark", Theme.diffAdded)
+     }
+ }
++
++@MainActor func labLauncher(_ i: Int) -> AnyView {
++    AnyView(LauncherRow(action: PanelLauncherAction(kind: .files, unavailable: nil, badge: 0)) {})
++}
+diff --git a/macos/Sources/Features/Root/CommandPalette.swift b/macos/Sources/Features/Root/CommandPalette.swift
+index 635d0ff1d..c52b00f64 100644
+--- a/macos/Sources/Features/Root/CommandPalette.swift
++++ b/macos/Sources/Features/Root/CommandPalette.swift
+@@ -508,3 +508,9 @@ private struct PaletteRow: View {
+         }
+     }
+ }
++
++@MainActor func labPalette(_ i: Int) -> AnyView {
++    let item = PaletteItem(id: "p\(i)", group: "Actions", title: "Do the thing \(i)", subtitle: i % 2 == 0 ? "subtitle" : nil, icon: .symbol("folder"), shortcut: "⌘K") {}
++    return AnyView(PaletteRow(item: item, selected: i == 0).id(item.id).onContinuousHover { _ in }.onTapGesture {}
++        .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton).accessibilityAction {})
++}
+diff --git a/macos/Sources/Features/Root/RootView.swift b/macos/Sources/Features/Root/RootView.swift
+index a3b1b2b02..3a5019fca 100644
+--- a/macos/Sources/Features/Root/RootView.swift
++++ b/macos/Sources/Features/Root/RootView.swift
+@@ -46,6 +46,8 @@ struct RootView: View {
+         .overlay(alignment: .top) {
+             PaletteLayer(store: store)
+         }
++        .overlay(alignment: .bottom) { if Diag.lab { LabAnchors().padding(.bottom, 60) } }
++        .overlay(alignment: .top) { if Diag.lab { ViewLabHost().padding(.top, 60) } }
+         .background(Theme.canvas)
+         .ignoresSafeArea(.container, edges: .top)
+         .toolbar {
+diff --git a/macos/Sources/Features/Sidebar/Sidebar+Snapshots.swift b/macos/Sources/Features/Sidebar/Sidebar+Snapshots.swift
+index 7d96818b1..a624d080d 100644
+--- a/macos/Sources/Features/Sidebar/Sidebar+Snapshots.swift
++++ b/macos/Sources/Features/Sidebar/Sidebar+Snapshots.swift
+@@ -131,6 +131,24 @@ extension SnapshotCatalog {
+                 store.shell.palette = .root
+                 return AnyView(RootView(store: store))
+             },
++            SnapshotEntry(name: "narrow-1024-panel", size: CGSize(width: 1024, height: 677), focus: "t-active-1", updates: ShellFixtures.updates + ShellFixtures.focused) { store in
++                if !store.panels.rightPanelOpen { store.panels.toggleRightPanel() }
++                return AnyView(RootView(store: store))
++            },
++            SnapshotEntry(name: "narrow-760-panel", size: CGSize(width: 760, height: 532), focus: "t-active-1", updates: ShellFixtures.updates + ShellFixtures.focused) { store in
++                if !store.panels.rightPanelOpen { store.panels.toggleRightPanel() }
++                return AnyView(RootView(store: store))
++            },
++            SnapshotEntry(name: "narrow-1280-panel", size: CGSize(width: 1280, height: 800), focus: "t-active-1", updates: ShellFixtures.updates + ShellFixtures.focused) { store in
++                if !store.panels.rightPanelOpen { store.panels.toggleRightPanel() }
++                return AnyView(RootView(store: store))
++            },
++            SnapshotEntry(name: "narrow-760", size: CGSize(width: 760, height: 532), focus: "t-active-1", updates: ShellFixtures.updates + ShellFixtures.focused) { store in
++                AnyView(RootView(store: store))
++            },
++            SnapshotEntry(name: "narrow-draft", size: CGSize(width: 1024, height: 677), updates: ShellFixtures.updates) { store in
++                AnyView(RootView(store: store))
++            },
+             SnapshotEntry(name: "shell-window-page", size: CGSize(width: 1100, height: 640), updates: ShellFixtures.updates) { store in
+                 store.shell.route = .usage
+                 return AnyView(RootView(store: store))
+diff --git a/macos/Sources/Features/Studio/ConversationStore.swift b/macos/Sources/Features/Studio/ConversationStore.swift
+index ffedeba25..57c759152 100644
+--- a/macos/Sources/Features/Studio/ConversationStore.swift
++++ b/macos/Sources/Features/Studio/ConversationStore.swift
+@@ -444,6 +444,7 @@ final class ConversationStore {
+         let info = Self.continued(info, previous: infoCache[thread])
+         infoCache[thread] = info
+         guard thread == self.thread, self.info != info else { return }
++        Diag.event("info", "\(self.info.map { "\($0)" } ?? "nil") => \(info)")
+         self.info = info
+     }
+ 
+diff --git a/macos/Sources/Features/Studio/StudioStore.swift b/macos/Sources/Features/Studio/StudioStore.swift
+index 9c849f05b..b2b0005e2 100644
+--- a/macos/Sources/Features/Studio/StudioStore.swift
++++ b/macos/Sources/Features/Studio/StudioStore.swift
+@@ -143,6 +143,7 @@ final class StudioStore {
+     func receive(_ updates: [Update]) {
+         ticks += 1
+         appliedUpdates += updates.count
++        Diag.event("core", updates.map { String(String(describing: $0).prefix(34)) }.joined(separator: " | "))
+         for update in updates {
+             apply(update)
+         }
