@@ -849,10 +849,10 @@ index d8ef1c105..dd06d9a7a 100644
                  _ = try await deliver(text, project, thread, send)
 diff --git a/macos/Sources/App/Stress/ViewLab.swift b/macos/Sources/App/Stress/ViewLab.swift
 new file mode 100644
-index 000000000..5fa17b90d
+index 000000000..feebed70b
 --- /dev/null
 +++ b/macos/Sources/App/Stress/ViewLab.swift
-@@ -0,0 +1,229 @@
+@@ -0,0 +1,219 @@
 +import AppKit
 +import SwiftUI
 +
@@ -922,7 +922,7 @@ index 000000000..5fa17b90d
 +        var base = 0.0
 +        let single = ProcessInfo.processInfo.environment["DIAG_LAB"] == "singles"
 +        lab.count = single ? 1 : 12
-+        for (name, make) in single ? singles(store) : cases + labRows(store) {
++        for (name, make) in single ? singles(store) : cases {
 +            var opens: [Double] = [], closes: [Double] = []
 +            for _ in 0..<9 {
 +                try? await Task.sleep(for: .milliseconds(25))
@@ -943,16 +943,6 @@ index 000000000..5fa17b90d
 +            if name == "clear" { base = opens[3] }
 +            print(String(format: "LAB %@ open %.1f close %.1f first %.1f each %.2f", name.padding(toLength: 24, withPad: " ", startingAt: 0), opens[3], closes[3], first, (opens[3] - base) / Double(lab.count)))
 +        }
-+    }
-+
-+    static func labRows(_ store: StudioStore) -> [(String, @MainActor (Int) -> AnyView)] {
-+        [
-+            ("PICKER row", { i in labPicker(i, symbol: nil) }),
-+            ("PICKER row symbol", { i in labPicker(i, symbol: "bolt") }),
-+            ("PALETTE row", { i in labPalette(i) }),
-+            ("LAUNCHER row", { i in labLauncher(i) }),
-+            ("MODEL row", { i in labModel(i, store) }),
-+        ]
 +    }
 +}
 +
@@ -1473,7 +1463,7 @@ index 000000000..a68ce547f
 +    }
 +}
 diff --git a/macos/Sources/Design/PickerPanel.swift b/macos/Sources/Design/PickerPanel.swift
-index e82b4e698..dd1a4a0ea 100644
+index e82b4e698..0dcbf00c1 100644
 --- a/macos/Sources/Design/PickerPanel.swift
 +++ b/macos/Sources/Design/PickerPanel.swift
 @@ -1,28 +1,7 @@
@@ -1773,16 +1763,8 @@ index e82b4e698..dd1a4a0ea 100644
  struct PickerChipButton<Panel: View>: View {
      let title: String
      let symbol: String?
-@@ -369,3 +222,7 @@ extension PickerChipButton where Panel == PickerPanel {
-         }
-     }
- }
-+
-+@MainActor func labPicker(_ i: Int, symbol: String?) -> AnyView {
-+    AnyView(PickerRowView(row: PickerRow(id: "r\(i)", title: "Choice number \(i)", symbol: symbol, checked: i == 1) {}, highlighted: i == 2, hover: {}, activate: {}))
-+}
 diff --git a/macos/Sources/Features/Conversation/ComposerControls.swift b/macos/Sources/Features/Conversation/ComposerControls.swift
-index 7dbbb8a64..3fa3a1497 100644
+index 7dbbb8a64..72bba2dd3 100644
 --- a/macos/Sources/Features/Conversation/ComposerControls.swift
 +++ b/macos/Sources/Features/Conversation/ComposerControls.swift
 @@ -36,7 +36,7 @@ struct ComposerControls: View {
@@ -2189,29 +2171,8 @@ index 7dbbb8a64..3fa3a1497 100644
                      }
                  }
              }
-@@ -841,3 +791,8 @@ struct BaseBranchButton: View {
-         }
-     }
- }
-+
-+@MainActor func labModel(_ i: Int, _ store: StudioStore) -> AnyView {
-+    guard let model = store.conversation.models.first else { return AnyView(Text("none")) }
-+    return AnyView(ModelRow(model: model, selected: i == 0, favorite: false, hidden: false, jump: i + 1, select: {}, toggleFavorite: {}, toggleHidden: {}))
-+}
-diff --git a/macos/Sources/Features/Panels/RightPanelView.swift b/macos/Sources/Features/Panels/RightPanelView.swift
-index 9f97aa7b7..3ba6d97bc 100644
---- a/macos/Sources/Features/Panels/RightPanelView.swift
-+++ b/macos/Sources/Features/Panels/RightPanelView.swift
-@@ -639,3 +639,7 @@ private struct AgentRow: View {
-         return ("checkmark", Theme.diffAdded)
-     }
- }
-+
-+@MainActor func labLauncher(_ i: Int) -> AnyView {
-+    AnyView(LauncherRow(action: PanelLauncherAction(kind: .files, unavailable: nil, badge: 0)) {})
-+}
 diff --git a/macos/Sources/Features/Root/CommandPalette.swift b/macos/Sources/Features/Root/CommandPalette.swift
-index e36d8ff3e..0776f6371 100644
+index e36d8ff3e..c4f3af93f 100644
 --- a/macos/Sources/Features/Root/CommandPalette.swift
 +++ b/macos/Sources/Features/Root/CommandPalette.swift
 @@ -18,46 +18,38 @@ struct PaletteItem: Identifiable {
@@ -2237,12 +2198,6 @@ index e36d8ff3e..0776f6371 100644
 -        if index != 0 { index = 0 }
 -        anchor = Self.pointer
 -        reveal += 1
--    }
--
--    func hover(_ offset: Int) {
--        guard let event = NSApp.currentEvent, event.type == .mouseMoved, event.locationInWindow != anchor else { return }
--        anchor = event.locationInWindow
--        if index != offset { index = offset }
 +private extension PaletteItem {
 +    @MainActor var row: PickerRow {
 +        switch icon {
@@ -2256,6 +2211,12 @@ index e36d8ff3e..0776f6371 100644
 +        }
      }
  
+-    func hover(_ offset: Int) {
+-        guard let event = NSApp.currentEvent, event.type == .mouseMoved, event.locationInWindow != anchor else { return }
+-        anchor = event.locationInWindow
+-        if index != offset { index = offset }
+-    }
+-
 -    private static var pointer: NSPoint? {
 -        (NSApp.currentEvent?.window ?? NSApp.keyWindow)?.mouseLocationOutsideOfEventStream
 +    @MainActor private func row(symbol: String? = nil, tint: Color? = nil, tile: ProjectTile? = nil) -> PickerRow {
@@ -2356,26 +2317,153 @@ index e36d8ff3e..0776f6371 100644
          case .submit:
              if items.indices.contains(index) {
                  items[index].action()
-@@ -375,6 +393,7 @@ struct CommandPalette: View {
+@@ -375,146 +393,3 @@ struct CommandPalette: View {
          let query: String
      }
  }
-+<<<<<<< ours
- 
- private struct PaletteList: View {
-     private static let top = "palette-top"
-@@ -518,3 +537,11 @@ private struct PaletteRow: View {
-         }
-     }
- }
-+
-+@MainActor func labPalette(_ i: Int) -> AnyView {
-+    let item = PaletteItem(id: "p\(i)", group: "Actions", title: "Do the thing \(i)", subtitle: i % 2 == 0 ? "subtitle" : nil, icon: .symbol("folder"), shortcut: "⌘K") {}
-+    return AnyView(PaletteRow(item: item, selected: i == 0).id(item.id).onContinuousHover { _ in }.onTapGesture {}
-+        .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton).accessibilityAction {})
-+}
-+=======
-+>>>>>>> theirs
+-
+-private struct PaletteList: View {
+-    private static let top = "palette-top"
+-    private static let visibleRows = 12
+-    private static let firstRows = 5
+-
+-    let items: [PaletteItem]
+-    let selection: PaletteSelection
+-    let empty: String
+-    @State private var complete = false
+-
+-    var body: some View {
+-        let selected = min(selection.index, items.count - 1)
+-        let full = items.count > Self.visibleRows
+-        ScrollViewReader { proxy in
+-            ScrollView {
+-                LazyVStack(alignment: .leading, spacing: 1) {
+-                    Color.clear.frame(height: 5).id(Self.top)
+-                    if items.isEmpty {
+-                        Text(empty)
+-                            .font(.system(size: 12.5))
+-                            .foregroundStyle(Theme.secondaryText)
+-                            .frame(maxWidth: .infinity)
+-                            .padding(.vertical, 22)
+-                    }
+-                    ForEach(Array(items.enumerated().prefix(complete || !full ? items.count : Self.firstRows)), id: \.element.id) { offset, item in
+-                        VStack(alignment: .leading, spacing: 1) {
+-                            if offset == 0 || items[offset - 1].group != item.group {
+-                                Text(item.group)
+-                                    .font(.system(size: 11, weight: .semibold))
+-                                    .foregroundStyle(Theme.secondaryText)
+-                                    .padding(.horizontal, 10)
+-                                    .padding(.top, offset == 0 ? 4 : 10)
+-                                    .padding(.bottom, 3)
+-                            }
+-                            PaletteRow(item: item, selected: offset == selected)
+-                                .onContinuousHover { phase in
+-                                    if case .active = phase { selection.hover(offset) }
+-                                }
+-                                .onTapGesture { item.action() }
+-                                .accessibilityElement(children: .combine)
+-                                .accessibilityAddTraits(offset == selected ? [.isButton, .isSelected] : .isButton)
+-                                .accessibilityAction { item.action() }
+-                        }
+-                        .id(item.id)
+-                    }
+-                }
+-                .padding([.horizontal, .bottom], 6)
+-            }
+-            .frame(minHeight: full ? 400 : 0, maxHeight: 400)
+-            .fixedSize(horizontal: false, vertical: !full)
+-            .scrollIndicators(.never)
+-            .task {
+-                await Idle.nextRefresh()
+-                complete = true
+-            }
+-            .onChange(of: selection.reveal) {
+-                guard !items.isEmpty else { return }
+-                let index = min(selection.index, items.count - 1)
+-                if index == 0 {
+-                    proxy.scrollTo(Self.top, anchor: .top)
+-                } else {
+-                    proxy.scrollTo(items[index].id)
+-                }
+-            }
+-        }
+-    }
+-}
+-
+-private struct PaletteRow: View {
+-    let item: PaletteItem
+-    let selected: Bool
+-
+-    var body: some View {
+-        HStack(spacing: 10) {
+-            icon
+-                .frame(width: 18)
+-            Text(item.title)
+-                .font(.system(size: 13))
+-                .foregroundStyle(tone(Theme.text))
+-                .lineLimit(1)
+-            if let subtitle = item.subtitle, !subtitle.isEmpty {
+-                Text(subtitle)
+-                    .font(.system(size: 12))
+-                    .foregroundStyle(detailTone)
+-                    .lineLimit(1)
+-                    .truncationMode(.middle)
+-            }
+-            Spacer(minLength: 8)
+-            if item.checked {
+-                Image(systemName: "checkmark")
+-                    .icon(.inline)
+-                    .foregroundStyle(tone(Theme.primary))
+-                    .accessibilityLabel("Selected")
+-            }
+-            if let shortcut = item.shortcut {
+-                Text(shortcut)
+-                    .font(.system(size: 11))
+-                    .foregroundStyle(detailTone)
+-            }
+-        }
+-        .padding(.horizontal, 10)
+-        .frame(height: 32)
+-        .contentShape(Rectangle())
+-        .background {
+-            if selected {
+-                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.menuSelection)
+-            }
+-        }
+-    }
+-
+-    private func tone(_ resting: Color) -> Color {
+-        selected ? Theme.menuSelectionText : resting
+-    }
+-
+-    private var detailTone: Color {
+-        selected ? Theme.menuSelectionText.opacity(0.8) : Theme.secondaryText
+-    }
+-
+-    @ViewBuilder private var icon: some View {
+-        switch item.icon {
+-        case .symbol(let name):
+-            Image(systemName: name)
+-                .icon(.inline)
+-                .foregroundStyle(tone(Theme.secondaryText))
+-                .accessibilityHidden(true)
+-        case .project(let project):
+-            ProjectTile(project: project, size: 16)
+-        case .status(let row):
+-            if let glyph = StatusBadge.glyph(row.status) {
+-                Image(systemName: glyph.symbol)
+-                    .icon(.inline)
+-                    .foregroundStyle(tone(glyph.tint))
+-                    .accessibilityLabel(glyph.title)
+-            } else {
+-                Image(systemName: "bubble.left")
+-                    .icon(.inline)
+-                    .foregroundStyle(tone(Theme.secondaryText))
+-                    .accessibilityHidden(true)
+-            }
+-        }
+-    }
+-}
 diff --git a/macos/Sources/Features/Root/RootView.swift b/macos/Sources/Features/Root/RootView.swift
 index 48feb6b51..6089c1b6d 100644
 --- a/macos/Sources/Features/Root/RootView.swift
