@@ -1,0 +1,2691 @@
+diff --git a/macos/Sources/App/AppDelegate.swift b/macos/Sources/App/AppDelegate.swift
+index d0c5299f4..1628411ce 100644
+--- a/macos/Sources/App/AppDelegate.swift
++++ b/macos/Sources/App/AppDelegate.swift
+@@ -41,13 +41,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
+         store = StudioStore(launch: Self.bundledDaemon(), controllerMain: Self.bundledController(), optimizerSkill: Self.bundledOptimizerSkill())
+         commandRefresh = CommandRefresh(store: store)
+         super.init()
++        fputs("DIAG delegate made\n", stderr)
+     }
+ 
+     func applicationDidFinishLaunching(_ notification: Notification) {
++        fputs("DIAG launched\n", stderr)
+         let arguments = CommandLine.arguments
+         let renders: [(flag: String, folder: String, run: @MainActor (URL, String?) -> Int32)] = [
+             ("+snapshot", "local-studio-snapshots", Snapshots.run(into:matching:)),
+             ("+motion", "local-studio-motion", MotionCheck.run(into:matching:)),
++            ("+fixes", "local-studio-fixes", FixCheck.run(into:matching:)),
+         ]
+         for render in renders {
+             guard let flag = arguments.firstIndex(of: render.flag) else { continue }
+@@ -125,6 +128,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
+         false
+     }
+ 
++    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
++        guard !hasVisibleWindows, let window = store.mainWindow else { return true }
++        window.makeKeyAndOrderFront(nil)
++        return false
++    }
++
+     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+         guard automation.isEmpty else { return .terminateNow }
+         if Self.quitShortcutPressed() {
+diff --git a/macos/Sources/App/FixCheck.swift b/macos/Sources/App/FixCheck.swift
+new file mode 100644
+index 000000000..1c1c7d85c
+--- /dev/null
++++ b/macos/Sources/App/FixCheck.swift
+@@ -0,0 +1,456 @@
++import AppKit
++import ImageIO
++import LocalStudioKit
++import SwiftUI
++import UniformTypeIdentifiers
++
++private struct Dice: RandomNumberGenerator {
++    var state: UInt64
++    mutating func next() -> UInt64 {
++        state &+= 0x9E37_79B9_7F4A_7C15
++        var value = state
++        value = (value ^ (value >> 30)) &* 0xBF58_476D_1CE4_E5B9
++        value = (value ^ (value >> 27)) &* 0x94D0_49BB_1331_11EB
++        return value ^ (value >> 31)
++    }
++}
++
++@MainActor
++enum FixCheck {
++    static var failures = 0
++
++    static func expect(_ right: Bool, _ what: String, _ detail: @autoclosure () -> String = "") {
++        if right {
++            print("ok   \(what)")
++        } else {
++            failures += 1
++            print("BAD  \(what) \(detail())")
++        }
++    }
++
++    static func run(into folder: URL, matching _: String?) -> Int32 {
++        setlinebuf(stdout)
++        fputs("DIAG check began\n", stderr)
++        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
++        thumbnails()
++        if ProcessInfo.processInfo.environment["FIX_FIRST"] != nil { return failures == 0 ? 0 : 1 }
++        cancelledQueue()
++        attachments()
++        stash()
++        refused()
++        early()
++        formats(folder)
++        markdown()
++        speed()
++        print(failures == 0 ? "PASS fixes" : "FAIL fixes: \(failures)")
++        return failures == 0 ? 0 : 1
++    }
++
++    static func picture(_ color: NSColor, _ width: Int = 40, _ height: Int = 40) -> NSBitmapImageRep {
++        let rep = NSBitmapImageRep(
++            bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4,
++            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
++        )!
++        NSGraphicsContext.saveGraphicsState()
++        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
++        color.setFill()
++        NSRect(x: 0, y: 0, width: width, height: height).fill()
++        NSGraphicsContext.restoreGraphicsState()
++        return rep
++    }
++
++    static func png(_ color: NSColor) -> Data {
++        picture(color).representation(using: .png, properties: [:])!
++    }
++
++    static let red = png(NSColor(deviceRed: 1, green: 0, blue: 0, alpha: 1))
++    static let blue = png(NSColor(deviceRed: 0, green: 0, blue: 1, alpha: 1))
++
++    static func middle(_ view: some View) -> NSColor? {
++        let host = NSHostingView(rootView: view.frame(width: 300, height: 300))
++        host.frame = NSRect(x: 0, y: 0, width: 300, height: 300)
++        host.layoutSubtreeIfNeeded()
++        fputs("DIAG laid out\n", stderr)
++        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
++        fputs("DIAG loop ran\n", stderr)
++        guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return nil }
++        host.cacheDisplay(in: host.bounds, to: bitmap)
++        return bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.deviceRGB)
++    }
++
++    static func thumbnails() {
++        let first = middle(ThumbnailGrid(thumbnails: [ImageThumbnail(mimeType: "image/png", data: red, width: 40, height: 40)]) { _ in })
++        let second = middle(ThumbnailGrid(thumbnails: [ImageThumbnail(mimeType: "image/png", data: blue, width: 40, height: 40)]) { _ in })
++        let redRight = (first?.redComponent ?? 0) > 0.8 && (first?.blueComponent ?? 1) < 0.3
++        let blueRight = (second?.blueComponent ?? 0) > 0.8 && (second?.redComponent ?? 1) < 0.3
++        expect(redRight && blueRight, "1 each thread draws its own picture", "\(String(describing: first)) \(String(describing: second))")
++    }
++
++    static func open(_ thread: String, _ items: [Item], busy: Bool = false, queue: [QueuedMessage] = []) -> StudioStore {
++        let store = StudioStore(launch: nil)
++        store.select(thread)
++        load(store, thread, items, busy: busy, queue: queue)
++        return store
++    }
++
++    static func load(_ store: StudioStore, _ thread: String, _ items: [Item], busy: Bool = false, queue: [QueuedMessage] = []) {
++        var info = ConversationFixtures.info(busy: busy)
++        info.thread = thread
++        store.receive([.thread(thread: thread, info: info), .transcript(thread: thread, op: .reset(items: items)), .queue(thread: thread, queued: queue)])
++    }
++
++    static func cancelledQueue() {
++        let waiting = QueuedMessage(id: "q1", text: "run the linter", steering: false, sending: false)
++        let store = open("t1", [ConversationFixtures.user(1, turn: 1, "go")], busy: true, queue: [waiting])
++        let draft = store.conversation.composer(project: nil)
++        draft.text = "half a thought"
++        store.conversation.cancelQueued(waiting)
++        expect(draft.text == "half a thought", "2 cancel changes nothing before the core answers", draft.text)
++        store.receive([.queue(thread: "t1", queued: []), .composerText(thread: "t1", text: waiting.text)])
++        expect(draft.text == "half a thought\nrun the linter", "2 the cancelled message joins what was typed", draft.text)
++    }
++
++    static func begin(_ store: StudioStore) -> String {
++        let project = ConversationFixtures.project
++        store.receive([.projects(projects: [project]), ConversationFixtures.modelsUpdate])
++        let first = store.conversation.composer(project: project.id)
++        first.text = "first"
++        first.files = ["notes.txt"]
++        first.attach(image: red, mimeType: "image/png")
++        store.conversation.submit(project: project.id, alternate: false, settings: nil)
++        return store.conversation.pendingDraft ?? "none"
++    }
++
++    static func attachments() {
++        let project = ConversationFixtures.project.id
++        for edit in [true, false] {
++            let store = StudioStore(launch: nil)
++            let start = begin(store)
++            let next = store.conversation.composer(project: project)
++            next.text = "second"
++            next.files = ["plan.md"]
++            next.attach(image: blue, mimeType: "image/png")
++            store.conversation.submit(project: project, alternate: false, settings: nil)
++            store.conversation.composer(project: project).text = "third"
++            if edit {
++                store.conversation.editPending(start)
++                let draft = store.conversation.composer(project: project)
++                let right = draft.text == "first\nsecond\nthird" && draft.images.map(\.data) == [red, blue] && draft.files == ["notes.txt", "plan.md"]
++                expect(right, "3 Edit Message returns the prompt, the follow-up and what was typed", "\(draft.text) \(draft.images.count) \(draft.files)")
++            } else {
++                store.receive([.threadStarted(draft: start, thread: "new")])
++                let sent = store.conversation.outgoing["new"] ?? []
++                let request = sent.first?.shape.request
++                let right = sent.count == 1 && request?.text == "second" && request?.images.map(\.data) == [blue] && request?.files == ["plan.md"]
++                expect(right, "3 a follow-up goes out with its picture and file", "\(sent.count) \(String(describing: request?.files))")
++                let moved = store.conversation.composer(project: project).text == "third" && store.conversation.thread == "new"
++                expect(moved, "3 what was typed moves to the thread")
++            }
++        }
++    }
++
++    static func stash() {
++        let store = StudioStore(launch: nil)
++        let project = ConversationFixtures.project.id
++        let draft = store.conversation.composer(project: project)
++        draft.text = "later"
++        draft.attach(image: blue, mimeType: "image/png")
++        store.conversation.stashPrompt(project: project)
++        expect(draft.isEmpty && draft.images.isEmpty, "3 stash empties the composer")
++        let read = ComposerStash().list(project)
++        expect(read.first?.text == "later" && read.first?.images?.map(\.data) == [blue], "3 the stash on disk holds the picture", "\(read.count)")
++        if let prompt = store.conversation.stash.list(project).first {
++            store.conversation.restoreStash(prompt, project: project)
++        }
++        expect(draft.text == "later" && draft.images.count == 1, "3 a stashed prompt comes back with its picture", "\(draft.text) \(draft.images.count)")
++        let old = Data(#"[{"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","text":"old","files":[],"contexts":[],"created":0}]"#.utf8)
++        let decoded = try? JSONDecoder().decode([StashedPrompt].self, from: old)
++        expect(decoded?.first?.text == "old", "3 a stash of an older version still opens")
++    }
++
++    static func refused() {
++        let store = StudioStore(launch: nil)
++        let start = begin(store)
++        store.receive([.threadStarted(draft: start, thread: "new")])
++        load(store, "new", [])
++        expect(store.conversation.entries.count == 1, "5 the first prompt shows while its answer is open", "\(store.conversation.entries.count)")
++        store.receive([.requestFailed(request: start, message: "no credits")])
++        let draft = store.conversation.composer(project: nil)
++        let back = draft.text == "first" && draft.images.count == 1 && draft.files == ["notes.txt"]
++        expect(store.conversation.entries.isEmpty && back && store.notice?.text == "no credits",
++               "5 a refused first prompt returns to the composer with the error",
++               "\(store.conversation.entries.count) \(draft.text) \(draft.images.count) \(store.notice?.text ?? "no notice")")
++
++        let kept = StudioStore(launch: nil)
++        let good = begin(kept)
++        kept.receive([.threadStarted(draft: good, thread: "new"), .sent(request: good, thread: "new")])
++        load(kept, "new", [ConversationFixtures.user(1, turn: 1, "first")], busy: true)
++        kept.receive([.requestFailed(request: good, message: "late")])
++        expect(kept.conversation.entries.count == 1 && kept.conversation.composer(project: nil).isEmpty, "5 an accepted first prompt stays")
++    }
++
++    static func early() {
++        for refuse in [false, true] {
++            let store = StudioStore(launch: nil)
++            store.select("t2")
++            store.conversation.composer(project: nil).text = "again"
++            store.conversation.submit(project: nil, alternate: false, settings: nil)
++            let before = store.conversation.sendingMessages.count
++            load(store, "t2", [ConversationFixtures.user(1, turn: 1, "again"), ConversationFixtures.assistant(2, turn: 1, [.text(text: "done")])])
++            let after = store.conversation.sendingMessages.count
++            expect(before == 1 && after == 1, "6 the bubble stays when the old thread loads", "\(before) \(after)")
++            guard let request = store.conversation.sendingMessages.first?.id else { continue }
++            if refuse {
++                store.receive([.requestFailed(request: request, message: "refused")])
++                let back = store.conversation.composer(project: nil).text == "again" && store.notice?.text == "refused"
++                expect(back && store.conversation.sendingMessages.isEmpty, "6 a refusal returns the text and shows the error")
++            } else {
++                store.receive([.transcript(thread: "t2", op: .insert(index: 2, item: ConversationFixtures.user(3, turn: 2, "again")))])
++                expect(store.conversation.sendingMessages.isEmpty && store.conversation.entries.count == 3, "6 the bubble goes when the daemon has the message")
++            }
++        }
++    }
++
++    struct PictureFile {
++        let name: String
++        let data: Data?
++        let result: String?
++    }
++
++    static func turned(_ image: CGImage?, _ type: UTType) -> Data? {
++        let data = NSMutableData()
++        guard let image, let to = CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil) else { return nil }
++        CGImageDestinationAddImage(to, image, [kCGImagePropertyOrientation: 6] as CFDictionary)
++        return CGImageDestinationFinalize(to) ? data as Data : nil
++    }
++
++    static func formats(_ folder: URL) {
++        let wide = picture(.orange, 3000, 1000)
++        let plainPNG = wide.representation(using: .png, properties: [:])
++        var files = [
++            PictureFile(name: "a.png", data: plainPNG, result: "image/png"),
++            PictureFile(name: "b.jpg", data: wide.representation(using: .jpeg, properties: [:]), result: "image/jpeg"),
++            PictureFile(name: "c.gif", data: wide.representation(using: .gif, properties: [:]), result: "image/gif"),
++            PictureFile(name: "d.tiff", data: wide.representation(using: .tiff, properties: [:]), result: "converted"),
++            PictureFile(name: "e.bmp", data: wide.representation(using: .bmp, properties: [:]), result: "converted"),
++            PictureFile(name: "really-png.heic", data: plainPNG, result: "image/png"),
++            PictureFile(name: "broken.png", data: Data("not a picture".utf8), result: nil),
++        ]
++        if let data = turned(wide.cgImage, .heic) {
++            files.append(PictureFile(name: "f.heic", data: data, result: "turned"))
++        } else {
++            print("skip f.heic: this machine cannot write it")
++        }
++        if let data = turned(wide.cgImage, .tiff) {
++            files.append(PictureFile(name: "g.tiff", data: data, result: "turned"))
++        }
++        for file in files {
++            let url = folder.appendingPathComponent(file.name)
++            guard let data = file.data, (try? data.write(to: url)) != nil else {
++                expect(false, "7 \(file.name) could not be written")
++                continue
++            }
++            let draft = ComposerDraft()
++            draft.attach(urls: [url], project: nil)
++            guard let result = file.result else {
++                expect(draft.images.isEmpty && draft.files.count == 1, "7 \(file.name) is attached as a file")
++                continue
++            }
++            guard let image = draft.images.first, let shown = NSBitmapImageRep(data: image.data) else {
++                expect(false, "7 \(file.name) gave no picture", "\(draft.files)")
++                continue
++            }
++            let taken = ["image/png", "image/jpeg", "image/gif", "image/webp"].contains(image.mimeType)
++            let right: Bool
++            switch result {
++            case "converted": right = taken && shown.pixelsWide == 2000
++            case "turned": right = taken && shown.pixelsHigh == 2000 && shown.pixelsWide < 1000
++            default: right = image.mimeType == result && image.data == data
++            }
++            expect(right, "7 \(file.name) goes as \(image.mimeType)", "\(shown.pixelsWide)x\(shown.pixelsHigh)")
++        }
++    }
++
++    static func say(_ color: NSColor) -> String {
++        guard let color = color.usingColorSpace(.deviceRGB) else { return "\(color)" }
++        return "\(color.redComponent) \(color.greenComponent) \(color.blueComponent) \(color.alphaComponent)"
++    }
++
++    static func say(_ style: NSParagraphStyle) -> String {
++        let indents = "\(style.firstLineHeadIndent) \(style.headIndent) \(style.tailIndent)"
++        let gaps = "\(style.paragraphSpacing) \(style.paragraphSpacingBefore) \(style.lineSpacing)"
++        return "\(indents) \(gaps) \(style.textBlocks.count) \(style.tabStops.map(\.location))"
++    }
++
++    static func describe(_ text: NSAttributedString, colours: Bool) -> [String] {
++        var lines: [String] = []
++        var last = ""
++        text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { attributes, range, _ in
++            var parts: [String] = []
++            for (key, value) in attributes {
++                if let font = value as? NSFont {
++                    parts.append("\(key.rawValue)=\(font.fontName) \(font.pointSize)")
++                } else if let color = value as? NSColor {
++                    if colours { parts.append("\(key.rawValue)=\(say(color))") }
++                } else if let style = value as? NSParagraphStyle {
++                    parts.append("style=\(say(style))")
++                } else if let cell = value as? MarkdownCellMark {
++                    parts.append("cell=\(cell.table) \(cell.row) \(cell.column)")
++                } else {
++                    parts.append("\(key.rawValue)=\(value)")
++                }
++            }
++            let line = parts.sorted().joined(separator: ";")
++            if line != last || lines.isEmpty {
++                lines.append("\(range.location) \(line)")
++                last = line
++            }
++        }
++        return lines
++    }
++
++    static let pieces = [
++        "Plain words with **bold**, *slanted*, `code` and a [link](https://example.com).",
++        "Two lines\nin one paragraph",
++        "A hard break  \nafter two spaces",
++        "# Title", "### Smaller title with `code`", "Setext title\n===", "Setext two\n---",
++        "- one\n- two\n  - inner\n  - inner two\n- three",
++        "- loose\n\n- list\n\n  with a second paragraph",
++        "1. first\n2. second\n   ```swift\n   let a = 1\n\n   let b = 2\n   ```\n3. third",
++        "1. first\n\n   more\n\n2. second",
++        "* star\n* list", "+ plus\n+ list",
++        "```swift\nfunc a() {\n\n    return 1\n}\n```",
++        "```\nplain\n\n# not a title\n\n- not a list\n```",
++        "~~~python\nprint('```')\n\nx = 1\n~~~",
++        "````md\n```\ninner\n```\n\nstill inside\n````",
++        "| a | b |\n|---|---|\n| 1 | `2` |\n| **3** | 4 |",
++        "> quoted\n> twice\n\n> another",
++        "> - a list\n>\n> in a quote",
++        "---", "***",
++        "    indented code\n\n    more of it",
++        "Emoji \u{1F9E0} and accents \u{E9}\u{E8} and \u{4E2D}\u{6587}",
++        "<b>html</b> inline", "<div>\n\nblock html\n\n</div>",
++        "2024 was a year.", "-not a list", "*emphasis at the start* of a line", "\\* escaped",
++        "An open **bold that never closes", "An open `code that never closes",
++        "```js\nnever closed\n\nstill code",
++        "Item:\n- right after\n- a paragraph",
++        "a | b\n--|--\n1 | 2\n\nafter the table",
++        "<pre>\nkept\n\n# not a title\n</pre>", "<!-- a\n\nnote -->", "</div>", "<br>",
++        "> ```\n> quoted code", "> ```swift\n> let a = 1\n>\n> let b = 2\n> ```",
++        "- item\n\n  ```\n  never closed\n\n  still", "1) one\n2) two", "10. ten\n11. eleven",
++        "- [ ] to do\n- [x] done", "* * *", "- - -", "-- not a rule", "**bold start** of a line",
++        "> 1. counted\n> 2. in a quote", "- > a quote\n  > in a list", "$$\nx + 1\n\ny\n$$",
++        "\u{65}\u{301} joined", "===", "|", "~~gone~~ text", "   three spaces first", "\ttab first",
++    ]
++
++    static func settle() {
++        let end = Date(timeIntervalSinceNow: 5)
++        repeat {
++            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.03))
++        } while SyntaxHighlighter.shared.busy && Date() < end
++        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
++    }
++
++    static var fixture: String {
++        ConversationFixtures.markdown.compactMap { item -> String? in
++            guard case .assistant(let blocks, _, _, _) = item.kind, case .text(let text)? = blocks.first else { return nil }
++            return text
++        }.joined()
++    }
++
++    static func markdown() {
++        SyntaxHighlighter.shared.warm()
++        settle()
++        var dice = Dice(state: 7)
++        var steps = 0, resumed = 0, wrong = 0
++        var kinds: [String: Int] = [:]
++        var documents = [fixture]
++        documents += pieces.map { "Before.\n\n\($0)\n\nAfter it." }
++        let gaps = ["\n\n", "\n\n", "\n\n", "\n", "\n\n\n"]
++        for _ in 0..<420 {
++            var document = ""
++            for _ in 0..<Int.random(in: 2...9, using: &dice) {
++                document += (pieces.randomElement(using: &dice) ?? "") + (gaps.randomElement(using: &dice) ?? "")
++            }
++            documents.append(document)
++        }
++        var told: Set<String> = []
++        var current = 0
++        func note(_ kind: String, _ text: String, _ left: String, _ right: String) {
++            wrong += 1
++            kinds[kind, default: 0] += 1
++            if told.count < 40, told.insert("\(current) \(kind)").inserted { print("DIFF \(kind)\n--- text\n\(text)\n--- live\n\(left)\n--- whole\n\(right)\n---") }
++        }
++        for (number, text) in documents.enumerated() {
++            current = number
++            let stream = MarkdownStream()
++            let live = MarkdownNSTextView(), whole = MarkdownNSTextView()
++            var end = text.startIndex
++            while end < text.endIndex {
++                end = text.index(end, offsetBy: Int.random(in: 1...24, using: &dice), limitedBy: text.endIndex) ?? text.endIndex
++                let source = MarkdownSource(text: String(text[..<end]), size: 13.5, secondary: false)
++                let next = stream.rendering(source), full = MarkdownRenderer.rendering(source)
++                steps += 1
++                if next.settled > 0 { resumed += 1 }
++                live.show(next)
++                whole.show(full)
++                let shown = live.textStorage?.string ?? ""
++                if next.string.string != full.string.string {
++                    note("words", source.text, next.string.string, full.string.string)
++                } else if shown != full.string.string {
++                    note("storage", source.text, shown, full.string.string)
++                } else {
++                    let left = describe(next.string, colours: false), right = describe(full.string, colours: false)
++                    let high = live.height(for: 560), wanted = whole.height(for: 560)
++                    if left != right {
++                        let first = zip(left, right).first { $0 != $1 }
++                        note("look", source.text, first?.0 ?? "\(left.count)", first?.1 ?? "\(right.count)")
++                    } else if high != wanted {
++                        note("height", source.text, "\(high)", "\(wanted)")
++                    }
++                }
++                let mine = next.codeBlocks.map { "\($0.range) \($0.language ?? "-") \($0.code)" }
++                let theirs = full.codeBlocks.map { "\($0.range) \($0.language ?? "-") \($0.code)" }
++                if mine != theirs {
++                    note("code", source.text, "\(mine)", "\(theirs)")
++                }
++            }
++            settle()
++            let source = MarkdownSource(text: text, size: 13.5, secondary: false)
++            live.show(stream.rendering(source))
++            whole.show(MarkdownRenderer.rendering(source))
++            if let left = live.textStorage, let right = whole.textStorage {
++                let mine = describe(left, colours: true), theirs = describe(right, colours: true)
++                if mine != theirs {
++                    let first = zip(mine, theirs).first { $0 != $1 }
++                    note("colours", text, first?.0 ?? "", first?.1 ?? "")
++                }
++            }
++        }
++        expect(wrong == 0, "8 a streamed reply looks like the whole one: \(documents.count) replies, \(steps) steps, \(resumed) resumed", "\(kinds)")
++        expect(resumed > steps / 3, "8 most steps parse only the open part", "\(resumed) of \(steps)")
++    }
++
++    static func speed() {
++        let document = Array(repeating: fixture, count: 24).joined(separator: "\n\n")
++        settle()
++        for streamed in [false, true] {
++            let stream = MarkdownStream()
++            let view = MarkdownNSTextView()
++            var worst: Duration = .zero, total: Duration = .zero, steps = 0
++            var end = document.startIndex
++            while end < document.endIndex {
++                end = document.index(end, offsetBy: 80, limitedBy: document.endIndex) ?? document.endIndex
++                let source = MarkdownSource(text: String(document[..<end]), size: 13, secondary: streamed)
++                let took = ContinuousClock().measure {
++                    view.show(streamed ? stream.rendering(source) : MarkdownRenderer.rendering(source))
++                    _ = view.height(for: 700)
++                }
++                total += took
++                worst = max(worst, took)
++                steps += 1
++            }
++            print("time \(streamed ? "open part only" : "whole reply") \(document.utf8.count) bytes \(steps) redraws total \(total) worst \(worst)")
++        }
++    }
++}
+diff --git a/macos/Sources/App/ShellSmoke.swift b/macos/Sources/App/ShellSmoke.swift
+index 22281f0c0..d44970e54 100644
+--- a/macos/Sources/App/ShellSmoke.swift
++++ b/macos/Sources/App/ShellSmoke.swift
+@@ -30,6 +30,7 @@ final class ShellSmoke {
+     private var vimResult: [Bool] = []
+     private var vimCursor: String?
+     private var vimRegion: FocusRegion?
++    private weak var shownComposer: NSTextView?
+ 
+     init(store: StudioStore) {
+         self.store = store
+@@ -48,6 +49,7 @@ final class ShellSmoke {
+             guard let self, index < steps.count else { return }
+             let menu = menuShortcut("Show Terminal") ?? "missing"
+             Self.dump(NSApp.mainMenu).forEach { print($0) }
++            print("DIAG composer “\(store.mainWindow.flatMap(Screen.composer(in:))?.string ?? "none")” responder \(store.mainWindow.map(Screen.responder(in:)) ?? "none") thread \(store.focusedThread ?? "draft") query “\(store.inbox.query)” draft “\(store.conversation.composer(project: project).text)”")
+             finish(passed: false, "timed out at step \(steps[index].name) (Show Terminal shortcut: \(menu), bindings: \(store.pages.keybindings.count))")
+         }
+     }
+@@ -173,7 +175,7 @@ final class ShellSmoke {
+                 guard let row = smoke.store.inbox.thread(smoke.second), row.status != .working else { return false }
+                 return smoke.store.focusedThread != smoke.second || SmokeModel.reply(smoke.store.conversation.items, after: Self.second) != nil
+             }),
+-        ] + composerSteps() + keyboardSteps() + columnSteps() + [
++        ] + composerSteps() + windowSteps() + keyboardSteps() + columnSteps() + [
+             Step(name: "pin both", act: { $0.store.inbox.setPinned([$0.thread, $0.second], true) }, done: { smoke in
+                 smoke.store.inbox.sections.pinned.count == 2
+             }),
+@@ -273,6 +275,34 @@ extension ShellSmoke {
+         ]
+     }
+ 
++    private func windowSteps() -> [Step] {
++        let unsent = "typed before closing"
++        var steps = [
++            Step(name: "text typed before the window closes", act: { smoke in
++                smoke.store.dispatch("chat.newTab")
++                smoke.store.conversation.composer(project: smoke.project).text = unsent
++            }, done: { smoke in
++                smoke.shownComposer = smoke.store.mainWindow.flatMap(Screen.composer(in:))
++                return smoke.composerShows(unsent, in: nil)
++            }),
++        ]
++        let closings: [(String, @MainActor (ShellSmoke) -> Void)] = [
++            ("⌘W on a new thread", { $0.store.dispatch("thread.close") }),
++            ("the close button", { $0.store.mainWindow?.standardWindowButton(.closeButton)?.performClick(nil) }),
++        ]
++        for (way, close) in closings {
++            steps.append(Step(name: "\(way) puts the window away", act: close, done: { $0.store.mainWindow?.isVisible == false }))
++            steps.append(Step(name: "reopening after \(way) shows the same window", act: { _ in reopenApplication() }, done: { smoke in
++                guard let window = smoke.store.mainWindow, window.isVisible, let composer = Screen.composer(in: window) else { return false }
++                return composer === smoke.shownComposer && composer.string == unsent
++            }))
++        }
++        steps.append(Step(name: "clear the typed text", act: { $0.store.conversation.composer(project: $0.project).text = "" }, done: { smoke in
++            smoke.shownComposer?.string.isEmpty == true
++        }))
++        return steps
++    }
++
+     private func composerShows(_ text: String, in thread: String?) -> Bool {
+         guard let window = store.mainWindow, store.focusedThread == thread, let shown = Screen.composer(in: window) else { return false }
+         return shown.string == text && window.firstResponder === shown
+diff --git a/macos/Sources/App/Stress/Diag.swift b/macos/Sources/App/Stress/Diag.swift
+new file mode 100644
+index 000000000..0cef61020
+--- /dev/null
++++ b/macos/Sources/App/Stress/Diag.swift
+@@ -0,0 +1,365 @@
++import AppKit
++import Darwin
++import Foundation
++import SwiftUI
++
++final class Sampler: @unchecked Sendable {
++    private let words = UnsafeMutablePointer<UInt>.allocate(capacity: 60_000_000)
++    private let starts = UnsafeMutablePointer<Int>.allocate(capacity: 400_001)
++    private let times = UnsafeMutablePointer<Double>.allocate(capacity: 400_000)
++    private var count = 0
++    private var used = 0
++    private var running = true
++    private static let spins = ProcessInfo.processInfo.environment["DIAG_SAMPLE"] == "spin"
++    private let main: thread_act_t
++    private let top: UInt
++    private let bottom: UInt
++
++    init() {
++        let pthread = pthread_self()
++        main = pthread_mach_thread_np(pthread)
++        top = UInt(bitPattern: pthread_get_stackaddr_np(pthread))
++        bottom = top - UInt(pthread_get_stacksize_np(pthread))
++        starts[0] = 0
++    }
++
++    func start() {
++        let thread = Thread { [self] in
++            var next = Diag.now
++            while running {
++                one()
++                next = max(next + 0.0007, Diag.now)
++                if Self.spins { while Diag.now < next {} } else { usleep(700) }
++            }
++        }
++        thread.qualityOfService = .userInteractive
++        thread.start()
++    }
++
++    private func one() {
++        guard count < 400_000, used < 59_990_000 else { return }
++        var state = arm_thread_state64_t()
++        var size = mach_msg_type_number_t(MemoryLayout<arm_thread_state64_t>.size / MemoryLayout<UInt32>.size)
++        let at = ProcessInfo.processInfo.systemUptime
++        guard thread_suspend(main) == KERN_SUCCESS else { return }
++        let got = withUnsafeMutablePointer(to: &state) { pointer in
++            pointer.withMemoryRebound(to: natural_t.self, capacity: Int(size)) { thread_get_state(main, ARM_THREAD_STATE64, $0, &size) }
++        }
++        var end = used
++        if got == KERN_SUCCESS {
++            words[end] = UInt(state.__pc) & 0x7FFF_FFFF_FFFF
++            words[end + 1] = UInt(state.__lr) & 0x7FFF_FFFF_FFFF
++            end += 2
++            var frame = UInt(state.__fp)
++            while frame > bottom, frame < top - 16, frame & 7 == 0, end - used < 1_500 {
++                let pointer = UnsafePointer<UInt>(bitPattern: frame)
++                guard let pointer else { break }
++                words[end] = pointer[1] & 0x7FFF_FFFF_FFFF
++                end += 1
++                let next = pointer[0]
++                if next <= frame { break }
++                frame = next
++            }
++        }
++        thread_resume(main)
++        times[count] = at
++        used = end
++        count += 1
++        starts[count] = end
++    }
++
++    func write(to folder: URL) {
++        running = false
++        usleep(20_000)
++        try? Data(bytes: words, count: used * 8).write(to: folder.appendingPathComponent("words.bin"))
++        try? Data(bytes: starts, count: (count + 1) * 8).write(to: folder.appendingPathComponent("starts.bin"))
++        try? Data(bytes: times, count: count * 8).write(to: folder.appendingPathComponent("times.bin"))
++        var unique = Set<UInt>(minimumCapacity: 60_000)
++        for index in 0..<used { unique.insert(words[index]) }
++        let list = unique.sorted()
++        let addresses = folder.appendingPathComponent("addresses.txt")
++        try? list.map { "0x" + String($0, radix: 16) }.joined(separator: "\n").write(to: addresses, atomically: true, encoding: .utf8)
++        let images = (0..<_dyld_image_count()).map { index in
++            "\(String(UInt(bitPattern: _dyld_get_image_header(index)), radix: 16)) \(String(cString: _dyld_get_image_name(index)))"
++        }
++        try? images.joined(separator: "\n").write(to: folder.appendingPathComponent("images.txt"), atomically: true, encoding: .utf8)
++        let symbols = folder.appendingPathComponent("symbols.txt")
++        FileManager.default.createFile(atPath: symbols.path, contents: nil)
++        let atos = Process()
++        atos.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
++        atos.arguments = ["-n", "/usr/bin/atos", "-p", "\(getpid())", "-f", addresses.path]
++        atos.standardOutput = try? FileHandle(forWritingTo: symbols)
++        try? atos.run()
++        atos.waitUntilExit()
++        print("DIAG \(count) samples, \(list.count) addresses, atos \(atos.terminationStatus)")
++    }
++}
++
++@MainActor
++enum Diag {
++    private static var events: [String] = []
++    private static var sampler: Sampler?
++    private static let folder = ProcessInfo.processInfo.environment["DIAG_OUT"].map { URL(fileURLWithPath: $0, isDirectory: true) }
++    private static var ring: [String] = []
++    private static var follow = 0
++
++    nonisolated static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
++
++    static func begin() {
++        guard folder != nil else { return }
++        if ProcessInfo.processInfo.environment["DIAG_SAMPLE"] != nil {
++            sampler = Sampler()
++            sampler?.start()
++        }
++        event("begin", "")
++        watch(ProcessInfo.processInfo.environment["DIAG_BODIES"] != nil)
++    }
++
++    static func event(_ kind: String, _ text: String, at: TimeInterval = now) {
++        guard folder != nil else { return }
++        events.append(String(format: "%.4f ", at) + kind + " " + text)
++    }
++
++    static func scroll(_ text: String) {
++        event("scroll", text)
++        if follow > 0 {
++            follow -= 1
++            print(String(format: "DIAG %.4f after: ", now) + text)
++        }
++        ring.append(String(format: "%.4f ", now) + text)
++        if ring.count > 24 { ring.removeFirst() }
++    }
++
++    static func short(_ why: String) {
++        print(String(format: "DIAG %.4f ", now) + why)
++        ring.forEach { print("DIAG   " + $0) }
++        ring = []
++        follow = 16
++    }
++
++    static func end() {
++        guard let folder else { return }
++        event("end", "")
++        watch(false)
++        flushBodies()
++        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
++        sampler?.write(to: folder)
++        try? events.joined(separator: "\n").write(to: folder.appendingPathComponent("events.txt"), atomically: true, encoding: .utf8)
++    }
++}
++
++extension Diag {
++    private static var bodies: [(at: TimeInterval, name: StaticString)] = []
++    private static var depth: [String: Int] = [:]
++    private static var watching = false
++
++    static func body(_ name: StaticString) {
++        if watching { bodies.append((now, name)) }
++    }
++
++    static func watch(_ on: Bool) { watching = on }
++
++    static func timed<Value>(_ name: String, _ kind: String, _ work: () -> Value) -> Value {
++        guard watching else { return work() }
++        let level = depth[name, default: 0]
++        depth[name] = level + 1
++        let start = now
++        let value = work()
++        depth[name] = level
++        if level == 0 {
++            let took = now - start
++            if took > 0.0002 { event("layout", String(format: "%.5f ", took) + kind + " " + name, at: start) }
++        }
++        return value
++    }
++
++    static func flushBodies() {
++        for entry in bodies { event("body", "\(entry.name)", at: entry.at) }
++        bodies = []
++    }
++}
++
++struct Timed: Layout {
++    let name: String
++
++    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
++        MainActor.assumeIsolated { Diag.timed(name, "size") { subviews.first?.sizeThatFits(proposal) ?? .zero } }
++    }
++
++    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
++        MainActor.assumeIsolated { Diag.timed(name, "place") { subviews.first?.place(at: bounds.origin, proposal: proposal) } }
++    }
++}
++
++extension View {
++    func timed(_ name: String) -> some View { Timed(name: name) { self } }
++}
++
++extension Diag {
++    nonisolated static let sentOn = ProcessInfo.processInfo.environment["DIAG_SENT"] != nil
++    nonisolated static let lab = ProcessInfo.processInfo.environment["DIAG_LAB"] != nil
++    nonisolated static let raw = ProcessInfo.processInfo.environment["DIAG_RAW"] != nil
++    static let offs = Set((ProcessInfo.processInfo.environment["DIAG_OFF"] ?? "").split(separator: ",").map(String.init))
++    static func off(_ name: String) -> Bool { offs.contains(name) }
++
++    private static var woke: TimeInterval?
++    private static var longest: TimeInterval = 0
++    static var mainCPU: TimeInterval { Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1e9 }
++
++    static func watchPasses() {
++        let activities = CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue
++        let observer = CFRunLoopObserverCreateWithHandler(nil, activities, true, CFIndex.max) { _, activity in
++            MainActor.assumeIsolated {
++                if activity == .afterWaiting {
++                    woke = now
++                } else if let start = woke {
++                    longest = max(longest, now - start)
++                    woke = nil
++                }
++            }
++        }
++        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
++    }
++
++    static var instructions: Double {
++        var info = rusage_info_v4()
++        let got = withUnsafeMutablePointer(to: &info) { pointer in
++            pointer.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0) }
++        }
++        return got == 0 ? Double(info.ri_instructions) / 1e6 : -1
++    }
++
++    static func measure(_ name: String, _ count: Int, _ act: @MainActor (Int) async throws -> Void) async rethrows {
++        var cpu: [TimeInterval] = []
++        var pass: [TimeInterval] = []
++        var work: [Double] = []
++        for index in 0..<count {
++            try? await Task.sleep(for: .milliseconds(40))
++            let instructionsBefore = instructions
++            let before = mainCPU
++            longest = 0
++            woke = nil
++            event("act", name)
++            let start = now
++            try await act(index)
++            let inline = now - start
++            try? await Task.sleep(for: .milliseconds(200))
++            cpu.append(mainCPU - before)
++            work.append(instructions - instructionsBefore)
++            pass.append(max(longest, inline))
++        }
++        let first = cpu.first ?? 0
++        let rest = cpu.dropFirst(min(4, count / 3)).sorted(), passes = pass.dropFirst(min(4, count / 3)).sorted()
++        let ms = { (value: TimeInterval) in String(format: "%6.1f", value * 1000) }
++        let some = work.dropFirst(min(4, count / 3)).sorted()
++        print(String(format: "INSTR %@ p50 %.1f mean %.1f first %.1f", name.replacingOccurrences(of: " ", with: "-"), some[some.count / 2], some.reduce(0, +) / Double(some.count), work[0]))
++        print("BENCH \(name.padding(toLength: 22, withPad: " ", startingAt: 0)) cpu p50 \(ms(rest[rest.count / 2])) max \(ms(rest[rest.count - 1])) first \(ms(first)) | longest pass p50 \(ms(passes[passes.count / 2])) max \(ms(passes[passes.count - 1]))")
++    }
++}
++
++extension View {
++    @ViewBuilder func offable<M: ViewModifier>(_ name: String, _ modifier: M) -> some View {
++        if Diag.off(name) { self } else { self.modifier(modifier) }
++    }
++
++    @ViewBuilder func columnMask<M: View>(@ViewBuilder _ content: () -> M) -> some View {
++        if Diag.off("mask") { self } else { mask(content) }
++    }
++
++    @ViewBuilder func softEdge() -> some View {
++        if Diag.off("edge") { self } else { scrollEdgeEffectStyle(.soft, for: .all) }
++    }
++}
++
++@MainActor
++enum GraphProfile {
++    private typealias OnGraph = @convention(c) (UnsafeRawPointer?) -> Void
++    private typealias Archive = @convention(c) (UnsafePointer<CChar>?) -> Void
++    static let on = ProcessInfo.processInfo.environment["DIAG_GRAPH"] != nil
++
++    private static func call(_ name: String) {
++        guard on else { return }
++        let framework = dlopen("/System/Library/PrivateFrameworks/AttributeGraph.framework/AttributeGraph", RTLD_NOW)
++        guard let symbol = dlsym(framework, name) else { return print("GRAPH no \(name)") }
++        unsafeBitCast(symbol, to: OnGraph.self)(nil)
++    }
++
++    static func start() {
++        call("AGGraphStartProfiling")
++        call("AGGraphResetProfile")
++    }
++
++    static func stop(_ name: String) {
++        guard on else { return }
++        call("AGGraphStopProfiling")
++        let framework = dlopen("/System/Library/PrivateFrameworks/AttributeGraph.framework/AttributeGraph", RTLD_NOW)
++        guard let symbol = dlsym(framework, "AGGraphArchiveJSON") else { return print("GRAPH no archive") }
++        name.withCString { unsafeBitCast(symbol, to: Archive.self)($0) }
++        print("GRAPH wrote \(name), tmp \(NSTemporaryDirectory())")
++    }
++}
++
++extension Diag {
++    private static var lastCommitted = ""
++    private(set) static var shorts: [(what: String, points: CGFloat)] = []
++    static var doing = ""
++
++    static func watchCommitted(_ window: NSWindow, _ store: StudioStore) {
++        let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, CFIndex.max) { _, _ in
++            MainActor.assumeIsolated {
++                guard store.conversation.thread != nil, let frame = store.shell.keys.frames[.timeline], let content = window.contentView, let root = content.superview,
++                      let hit = root.hitTest(NSPoint(x: frame.midX, y: content.bounds.height - frame.minY - 60)),
++                      let scroll = sequence(first: hit, next: \.superview).compactMap({ $0 as? NSScrollView }).last, let document = scroll.documentView else { return }
++                let clip = scroll.contentView.bounds
++                let height = document.frame.height
++                let bottom = scroll.contentInsets.bottom
++                let short = max(height + bottom - clip.maxY, 0)
++                let text = String(format: "short %.0f document %.0f clip %.0f..%.0f inset %.0f follows %@", short, height, clip.minY, clip.maxY, bottom, "\(store.conversation.followsEnd)")
++                guard text != lastCommitted else { return }
++                lastCommitted = text
++                event("committed", text)
++                if short > 2, store.conversation.followsEnd { shorts.append((doing, short)) }
++            }
++        }
++        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
++    }
++}
++
++extension Diag {
++    private typealias CopyLayer = @convention(c) (AnyObject, Selector, UnsafeMutableRawPointer?, UInt32, UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer?
++    private static var hooked: Set<ObjectIdentifier> = []
++    private static var clips: [ObjectIdentifier: NSScrollView] = [:]
++    private(set) static var sentShorts: [(what: String, points: CGFloat)] = []
++    private(set) static var sent = 0
++
++    static func hookLayers(_ window: NSWindow, _ store: StudioStore) {
++        let selector = Selector(("_copyRenderLayer:layerFlags:commitFlags:"))
++        func hook(_ type: AnyClass) {
++            guard hooked.insert(ObjectIdentifier(type)).inserted, let method = class_getInstanceMethod(type, selector) else { return }
++            let original = unsafeBitCast(method_getImplementation(method), to: CopyLayer.self)
++            let block: @convention(block) (AnyObject, UnsafeMutableRawPointer?, UInt32, UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer? = { layer, transaction, flags, commit in
++                MainActor.assumeIsolated { sending(layer, store) }
++                return original(layer, selector, transaction, flags, commit)
++            }
++            method_setImplementation(method, imp_implementationWithBlock(block))
++        }
++        hook(CALayer.self)
++        print("HOOK \(hooked.count) classes, method \(class_getInstanceMethod(CALayer.self, selector) != nil)")
++    }
++
++    static func follow(_ window: NSWindow, _ store: StudioStore) {
++        guard let frame = store.shell.keys.frames[.timeline], let content = window.contentView, let root = content.superview,
++              let hit = root.hitTest(NSPoint(x: frame.midX, y: content.bounds.height - frame.minY - 60)),
++              let scroll = sequence(first: hit, next: \.superview).compactMap({ $0 as? NSScrollView }).last, let layer = scroll.contentView.layer else { return }
++        clips = [ObjectIdentifier(layer): scroll]
++    }
++
++    private static func sending(_ layer: AnyObject, _ store: StudioStore) {
++        guard let scroll = clips[ObjectIdentifier(layer)], let document = scroll.documentView, let layer = layer as? CALayer else { return }
++        sent += 1
++        let height = document.layer?.frame.height ?? document.frame.height
++        let short = max(height + scroll.contentInsets.bottom - layer.bounds.maxY, 0)
++        event("sent", String(format: "short %.0f document %.0f clip %.0f..%.0f inset %.0f", short, height, layer.bounds.minY, layer.bounds.maxY, scroll.contentInsets.bottom))
++        if short > 2, store.conversation.followsEnd { sentShorts.append((doing, short)) }
++    }
++}
+diff --git a/macos/Sources/App/Stress/FrameMonitor.swift b/macos/Sources/App/Stress/FrameMonitor.swift
+index b72b29799..d2beb38c2 100644
+--- a/macos/Sources/App/Stress/FrameMonitor.swift
++++ b/macos/Sources/App/Stress/FrameMonitor.swift
+@@ -17,7 +17,10 @@ final class FrameMonitor: NSObject {
+     private(set) var interval: TimeInterval = 1.0 / 60.0
+     var recording = false
+     var context = "" {
+-        didSet { watchdog.progress(context: context) }
++        didSet {
++            watchdog.progress(context: context)
++            if context != oldValue { Diag.event("do", context) }
++        }
+     }
+     var onFrame: (() -> Void)?
+ 
+@@ -32,7 +35,9 @@ final class FrameMonitor: NSObject {
+         origin = ProcessInfo.processInfo.systemUptime
+         attach(window: window)
+         watchdog.start { [weak self] posted, latency in
+-            guard let self, recording, latency > Self.stallThreshold else { return }
++            guard let self else { return }
++            if latency > 0.02 { Diag.event(recording ? "late" : "late-unrecorded", String(format: "%.4f ", latency) + context, at: posted) }
++            guard recording, latency > Self.stallThreshold else { return }
+             stalls.append(Lag(at: posted - origin, duration: latency, context: context))
+         }
+     }
+@@ -69,6 +74,7 @@ final class FrameMonitor: NSObject {
+             let delta = link.timestamp - last
+             frames.append(delta)
+             if delta > interval * 1.5 {
++                Diag.event("hitch", String(format: "%.4f", delta), at: last)
+                 hitches.append(Lag(at: elapsed(), duration: delta, context: context))
+             }
+         }
+diff --git a/macos/Sources/App/Stress/PopoverLab.swift b/macos/Sources/App/Stress/PopoverLab.swift
+new file mode 100644
+index 000000000..9d8b52625
+--- /dev/null
++++ b/macos/Sources/App/Stress/PopoverLab.swift
+@@ -0,0 +1,92 @@
++import AppKit
++import SwiftUI
++
++@MainActor
++@Observable
++final class PopoverLab {
++    static let shared = PopoverLab()
++    var shown: [String: Bool] = [:]
++    var count = 5
++    @ObservationIgnored let anchor = ViewAnchor()
++    @ObservationIgnored private var kept: (popover: NSPopover, controller: NSHostingController<AnyView>)?
++
++    func rows() -> [PickerRow] {
++        (0..<count).map { index in PickerRow(id: "row-\(index)", title: "Choice number \(index)", symbol: index % 2 == 0 ? "bolt" : nil, checked: index == 1) {} }
++    }
++
++    func toggleKept() {
++        guard let view = anchor.view else { return print("LAB no anchor") }
++        if let kept, kept.popover.isShown { return kept.popover.close() }
++        let panel = AnyView(PickerPanel(title: "Thinking", rows: rows(), width: 220) {})
++        let kept = kept ?? (NSPopover(), NSHostingController(rootView: panel))
++        if self.kept == nil {
++            kept.popover.behavior = .semitransient
++            kept.popover.contentViewController = kept.controller
++        }
++        self.kept = kept
++        kept.popover.show(relativeTo: view.bounds, of: view, preferredEdge: .maxY)
++    }
++
++    func toggleFresh(animates: Bool, empty: Bool) {
++        guard let view = anchor.view else { return print("LAB no anchor") }
++        if let kept, kept.popover.isShown { return kept.popover.close() }
++        let popover = NSPopover()
++        popover.behavior = .semitransient
++        popover.animates = animates
++        let controller = NSHostingController(rootView: empty ? AnyView(Color.clear.frame(width: 220, height: 200)) : AnyView(PickerPanel(title: "Thinking", rows: rows(), width: 220) {}))
++        popover.contentViewController = controller
++        kept = (popover, controller)
++        popover.show(relativeTo: view.bounds, of: view, preferredEdge: .maxY)
++    }
++
++    func toggleBare() {
++        guard let view = anchor.view else { return print("LAB no anchor") }
++        if let kept, kept.popover.isShown { return kept.popover.close() }
++        let popover = NSPopover()
++        popover.behavior = .semitransient
++        let controller = NSViewController()
++        controller.view = NSView(frame: NSRect(x: 0, y: 0, width: 220, height: 200))
++        popover.contentViewController = controller
++        kept = (popover, NSHostingController(rootView: AnyView(EmptyView())))
++        popover.show(relativeTo: view.bounds, of: view, preferredEdge: .maxY)
++    }
++
++    func reset() {
++        kept?.popover.close()
++        kept = nil
++    }
++
++    func binding(_ name: String) -> Binding<Bool> {
++        Binding { self.shown[name] ?? false } set: { self.shown[name] = $0 }
++    }
++}
++
++struct LabStaged<Content: View>: View {
++    let height: CGFloat
++    @ViewBuilder let content: Content
++    @State private var ready = false
++
++    var body: some View {
++        ZStack(alignment: .top) {
++            if ready { content }
++        }
++        .frame(height: height, alignment: .top)
++        .task { ready = true }
++    }
++}
++
++struct LabAnchors: View {
++    var body: some View {
++        let lab = PopoverLab.shared
++        Color.clear.frame(width: 20, height: 20)
++            .background(AnchorView(anchor: lab.anchor))
++            .popover(isPresented: lab.binding("now"), arrowEdge: .bottom) { PickerPanel(title: "Thinking", rows: lab.rows(), width: 220) {} }
++            .popover(isPresented: lab.binding("staged"), arrowEdge: .bottom) {
++                LabStaged(height: CGFloat(min(lab.count, 12)) * 30 + 34) { PickerPanel(title: "Thinking", rows: lab.rows(), width: 220) {} }.frame(width: 220)
++            }
++            .popover(isPresented: lab.binding("empty"), arrowEdge: .bottom) { Color.clear.frame(width: 220, height: 200) }
++            .popover(isPresented: lab.binding("texts"), arrowEdge: .bottom) {
++                VStack(alignment: .leading, spacing: 0) { ForEach(lab.rows()) { Text($0.title).frame(height: 30) } }.frame(width: 220)
++            }
++    }
++}
+diff --git a/macos/Sources/App/Stress/StressHarness.swift b/macos/Sources/App/Stress/StressHarness.swift
+index 234ed0daa..9c5c283ce 100644
+--- a/macos/Sources/App/Stress/StressHarness.swift
++++ b/macos/Sources/App/Stress/StressHarness.swift
+@@ -153,6 +153,7 @@ final class StressHarness: NSObject {
+             if try await !waitFor(1, { Screen.composerFocused(in: window) }) {
+                 record("launch focus", "after launch the composer is not focused; typing would go to \(Screen.responder(in: window))")
+             }
++            if ProcessInfo.processInfo.environment["DIAG_BENCH"] != nil { return try await bench(window) }
+             var seed = StressSeed(store: store)
+             try await seed.run { [weak self] text, _, thread in
+                 guard let self else { throw StressFailure("the harness went away") }
+@@ -164,6 +165,7 @@ final class StressHarness: NSObject {
+             }
+             try await Task.sleep(for: .seconds(1))
+             print("stress window \(Int(window.frame.width))×\(Int(window.frame.height)) key=\(window.isKeyWindow) active=\(NSApp.isActive) visible=\(window.occlusionState.contains(.visible))")
++            Diag.begin()
+             monitor.start(window: window)
+             monitor.onFrame = { [weak self] in self?.check() }
+             clickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+@@ -172,17 +174,20 @@ final class StressHarness: NSObject {
+             }
+             try await Task.sleep(for: .milliseconds(300))
+             monitor.recording = true
++            Diag.event("recording", "")
+             startTicks = store.ticks
+             startUpdates = store.appliedUpdates
+             let end = monitor.elapsed() + duration
+             while monitor.elapsed() < end {
+                 guard let window = visibleMainWindow(store) else { throw StressFailure("the main window disappeared") }
++                if Diag.sentOn { Diag.hookLayers(window, store) }
+                 try await perform(pick(), in: window)
+                 monitor.progress(ticks: store.ticks)
+                 try await pause()
+             }
+             try await settlePendings()
+             monitor.recording = false
++            Diag.event("stopped", "")
+             try await until("every sent turn to finish", sender.turnLimit + 5) {
+                 sender.check()
+                 monitor.progress(ticks: store.ticks)
+@@ -192,6 +197,7 @@ final class StressHarness: NSObject {
+                 KeyDriver.release(in: window)
+             }
+             monitor.stop()
++            Diag.end()
+             clickMonitor.map(NSEvent.removeMonitor)
+             finish()
+         } catch {
+@@ -202,6 +208,185 @@ final class StressHarness: NSObject {
+         }
+     }
+ 
++    // swiftlint:disable:next function_body_length
++    private func bench(_ window: NSWindow) async throws {
++        var seed = StressSeed(store: store)
++        try await seed.run()
++        window.setContentSize(NSSize(width: 1_024, height: 677))
++        try await Task.sleep(for: .seconds(1))
++        if let steps = ProcessInfo.processInfo.environment["DIAG_WARMUP"] {
++            await Warmup.run(store, Set(steps.split(separator: ",").map(String.init)))
++            try await Task.sleep(for: .seconds(1))
++            print("WARM responder \(Screen.responder(in: window))")
++        }
++        Diag.watchPasses()
++        Diag.begin()
++        let order = store.inbox.visibleOrder
++        print("BENCH threads \(order.count), rows \(store.conversation.rows.count), off \(Diag.offs.sorted().joined(separator: ","))")
++        if ProcessInfo.processInfo.environment["DIAG_REFLOW"] != nil {
++            window.setContentSize(NSSize(width: 1_024, height: 490))
++            try await Task.sleep(for: .milliseconds(600))
++            var frames = 0, visits = 0, worst: CGFloat = 0, bad = 0
++            var hit = false
++            monitor.onFrame = { [weak self] in
++                guard let self, let scroll = store.shell.probe.scroll, scroll.thread == store.conversation.selectedID, store.conversation.followsEnd else { return }
++                if scroll.distance > 2 {
++                    frames += 1
++                    worst = max(worst, scroll.distance)
++                    hit = true
++                }
++            }
++            monitor.start(window: window)
++            for thread in order { store.open(thread); try await Task.sleep(for: .milliseconds(400)) }
++            for index in 0..<24 {
++                store.open(order[index % order.count])
++                try await Task.sleep(for: .milliseconds(150))
++                Diag.event("toggle", "\(index)")
++                press(index % 4 == 0 ? "cmd+j" : index % 4 == 1 ? "cmd+b" : index % 4 == 2 ? "cmd+j" : "cmd+option+b", window)
++                try await Task.sleep(for: .milliseconds(200))
++                hit = false
++                Diag.event("visit", "\(index)")
++                store.open(order[(index + 1) % order.count])
++                visits += 1
++                try await Task.sleep(for: .milliseconds(250))
++                if hit { bad += 1 }
++            }
++            print("BENCH reflow: \(bad) of \(visits) visits drew \(frames) frames short of the end, at worst \(worst) pt")
++            Diag.end()
++            print("PASS bench")
++            store.stop()
++            exit(0)
++        }
++        if ProcessInfo.processInfo.environment["DIAG_TERM"] != nil {
++            for thread in order { store.open(thread); try await Task.sleep(for: .milliseconds(400)) }
++            Diag.watchCommitted(window, store)
++            Diag.hookLayers(window, store)
++            for height in [440, 490, 560, 677, 800] {
++                window.setContentSize(NSSize(width: 1_024, height: height))
++                try await Task.sleep(for: .milliseconds(500))
++                for thread in order {
++                    store.open(thread)
++                    try await Task.sleep(for: .milliseconds(400))
++                    Diag.follow(window, store)
++                    for (key, count) in [("cmd+j", 4), ("cmd+option+b", 2), ("cmd+b", 2)] {
++                        for index in 0..<count {
++                            Diag.doing = "\(key) \(index % 2) height \(height) thread \(thread.suffix(4))"
++                            Diag.event("toggle", Diag.doing)
++                            press(key, window)
++                            try await Task.sleep(for: .milliseconds(350))
++                        }
++                    }
++                }
++            }
++            print("BENCH short commits: \(Diag.shorts.count)")
++            print("BENCH sent layers: \(Diag.sent), short \(Diag.sentShorts.count)")
++            for (what, points) in Diag.sentShorts { print("BENCH sent short \(Int(points)) pt after \(what)") }
++            for (what, points) in Diag.shorts { print("BENCH short \(Int(points)) pt after \(what)") }
++            Diag.end()
++            print("PASS bench")
++            store.stop()
++            exit(0)
++        }
++        monitor.start(window: window)
++        Task { while true { monitor.progress(ticks: store.ticks); try? await Task.sleep(for: .seconds(1)) } }
++        try await Task.sleep(for: .milliseconds(300))
++        monitor.recording = true
++        Diag.event("recording", "")
++        if Diag.lab {
++            for thread in order { store.open(thread); try await Task.sleep(for: .milliseconds(400)); print("SEG --- thread \(store.focusedProject ?? "-")"); ViewLab.dumpControls(window) }
++            if ProcessInfo.processInfo.environment["DIAG_LAB"] == "seg" { store.stop(); exit(0) }
++            await ViewLab.run(store)
++            if ProcessInfo.processInfo.environment["DIAG_LAB"] != "popover" {
++                Diag.end()
++                print("PASS bench")
++                store.stop()
++                exit(0)
++            }
++            let lab = PopoverLab.shared
++            for count in [5, 12] {
++                lab.count = count
++                for name in ["now", "staged", "empty", "texts"] {
++                    await Diag.measure("\(count) \(name)", 16) { _ in lab.shown[name] = !(lab.shown[name] ?? false) }
++                }
++                await Diag.measure("\(count) fresh", 16) { _ in lab.toggleFresh(animates: true, empty: false) }
++                lab.reset()
++                await Diag.measure("\(count) still", 16) { _ in lab.toggleFresh(animates: false, empty: false) }
++                lab.reset()
++                await Diag.measure("\(count) freshempty", 16) { _ in lab.toggleFresh(animates: true, empty: true) }
++                lab.reset()
++                await Diag.measure("\(count) bare", 16) { _ in lab.toggleBare() }
++                lab.reset()
++                await Diag.measure("\(count) kept", 16) { _ in lab.toggleKept() }
++                lab.reset()
++            }
++            Diag.end()
++            print("PASS bench")
++            store.stop()
++            exit(0)
++        }
++        for (name, act) in ProcessInfo.processInfo.environment["DIAG_WARM"] == nil ? coldActions(window, order) : [] {
++            monitor.context = "cold " + name
++            await Diag.measure("cold " + name, 1) { _ in act() }
++            await Diag.measure("undo " + name, 1) { _ in act() }
++            await Diag.measure("again " + name, 1) { _ in act() }
++            await Diag.measure("undo " + name, 1) { _ in act() }
++        }
++        KeyDriver.release(in: window)
++        if ProcessInfo.processInfo.environment["DIAG_COLD"] != nil {
++            Diag.end()
++            print("PASS bench")
++            store.stop()
++            exit(0)
++        }
++        let same = order.filter { store.inbox.thread($0)?.project == store.inbox.thread(order[0])?.project }
++        for thread in order { store.open(thread); try await Task.sleep(for: .milliseconds(400)) }
++        GraphProfile.start()
++        await Diag.measure("switch", 24) { store.open(order[$0 % order.count]) }
++        GraphProfile.stop("switch.json")
++        if same.count > 1 { await Diag.measure("switch same project", 16) { store.open(same[$0 % same.count]) } }
++        GraphProfile.start()
++        await Diag.measure("draft and back", 16) { index in press(index % 2 == 0 ? "cmd+t" : "cmd+[", window) }
++        GraphProfile.stop("draft.json")
++        store.open(order[0])
++        await Diag.measure("sidebar", 16) { _ in press("cmd+b", window) }
++        GraphProfile.start()
++        await Diag.measure("right panel", 16) { _ in press("cmd+option+b", window) }
++        GraphProfile.stop("panel.json")
++        await Diag.measure("palette", 16) { _ in press("cmd+k", window) }
++        await Diag.measure("terminal", 12) { _ in press("cmd+j", window) }
++        await Diag.measure("model picker", 12) { _ in store.conversation.modelPickerPresented.toggle() }
++        store.focus(.composer)
++        await Diag.measure("click composer", 16) { [self] index in click(index % 2 == 0 ? .timeline : .composer, window) }
++        await Diag.measure("click sidebar", 16) { [self] _ in click(.sidebar, window) }
++        KeyDriver.flags(.control, in: window)
++        await Diag.measure("ctrl tab", 12) { [self] _ in press("ctrl+tab", window, hold: true) }
++        KeyDriver.release(in: window)
++        store.focus(.composer)
++        await Diag.measure("type", 30) { _ in KeyDriver.type("a", in: window) }
++        await Diag.measure("delete", 28) { _ in press("delete", window) }
++        Diag.end()
++        print("PASS bench")
++        store.stop()
++        exit(0)
++    }
++
++    private func coldActions(_ window: NSWindow, _ order: [String]) -> [(String, @MainActor () -> Void)] {
++        var other = false
++        return [
++            ("click composer", { [self] in other.toggle(); click(other ? .composer : .timeline, window) }),
++            ("switch", { [self] in other.toggle(); store.open(order[other ? 1 : 0]) }),
++            ("draft", { [self] in other.toggle(); press(other ? "cmd+[" : "cmd+t", window) }),
++            ("click sidebar", { [self] in click(.sidebar, window) }),
++            ("sidebar", { [self] in press("cmd+b", window) }),
++            ("right panel", { [self] in press("cmd+option+b", window) }),
++            ("palette", { [self] in press("cmd+k", window) }),
++            ("ctrl tab", { [self] in KeyDriver.flags(.control, in: window); press("ctrl+tab", window, hold: true); KeyDriver.release(in: window) }),
++            ("terminal", { [self] in press("cmd+j", window) }),
++            ("model picker", { [self] in store.conversation.modelPickerPresented.toggle() }),
++            ("f6", { [self] in press("f6", window) }),
++        ]
++    }
++
+     private func seedSend(_ text: String, in window: NSWindow, to thread: String?) async throws -> String {
+         guard let index = try await sender.send(text, in: window, to: thread) else { throw StressFailure("“\(text)” could not be sent through the composer") }
+         try await sender.reply(to: index)
+@@ -565,6 +750,7 @@ final class StressHarness: NSObject {
+         checkRows()
+         let thread = store.conversation.thread
+         if thread != previousThread {
++            Diag.scroll("now \(thread?.suffix(4) ?? "draft") rows \(store.conversation.rows.count) busy \(store.conversation.busy) sidebar \(store.shell.sidebarVisible) terminal \(store.panels.terminalOpen) panel \(store.panels.rightPanelOpen)")
+             if let previousThread, let top = lastTop[previousThread] {
+                 expectedTop[previousThread] = followedEnd.contains(previousThread) ? nil : top
+             }
+@@ -730,6 +916,7 @@ final class StressHarness: NSObject {
+         }
+         guard scrolled.contains(thread) else {
+             if scroll.distance > 2 {
++                Diag.short("\(thread) \(scroll.distance) short, after \(monitor.context)")
+                 record("not at bottom", "\(thread) shown \(Int(scroll.distance)) pt above the end (follows end \(store.conversation.followsEnd)), after \(monitor.context)")
+             }
+             return
+diff --git a/macos/Sources/App/Stress/StressSeed.swift b/macos/Sources/App/Stress/StressSeed.swift
+index 0b28cf9de..5993f7d60 100644
+--- a/macos/Sources/App/Stress/StressSeed.swift
++++ b/macos/Sources/App/Stress/StressSeed.swift
+@@ -110,7 +110,7 @@ struct StressSeed {
+             sent += 1
+             let thread = try await deliver(prompt, project, nil, send)
+             prompts[thread] = prompt
+-            for _ in 1..<plan.turns {
++            for _ in 1..<(ProcessInfo.processInfo.environment["DIAG_SHORT"] == nil ? plan.turns : 1) {
+                 let text = Self.realPrompt(sent)
+                 sent += 1
+                 _ = try await deliver(text, project, thread, send)
+@@ -207,15 +207,20 @@ func skipOnboarding(_ store: StudioStore, _ window: NSWindow) async throws {
+     try await until("Skip Setup to close the onboarding sheet", 2) { window.attachedSheet == nil }
+ }
+ 
++@MainActor
++func reopenApplication() {
++    let reopen = NSAppleEventDescriptor(
++        eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEReopenApplication),
++        targetDescriptor: NSAppleEventDescriptor(processIdentifier: ProcessInfo.processInfo.processIdentifier),
++        returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID)
++    )
++    _ = try? reopen.sendEvent(options: [.noReply], timeout: 2)
++}
++
+ @MainActor
+ func reopenMainWindow(_ store: StudioStore) async throws -> NSWindow {
+     if visibleMainWindow(store) == nil {
+-        let reopen = NSAppleEventDescriptor(
+-            eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEReopenApplication),
+-            targetDescriptor: NSAppleEventDescriptor(processIdentifier: ProcessInfo.processInfo.processIdentifier),
+-            returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID)
+-        )
+-        _ = try? reopen.sendEvent(options: [.noReply], timeout: 2)
++        reopenApplication()
+     }
+     try await until("the main window to reopen", 20) { visibleMainWindow(store) != nil }
+     return try frontMainWindow(store, missing: "no main window after reopen")
+diff --git a/macos/Sources/App/Stress/ViewLab.swift b/macos/Sources/App/Stress/ViewLab.swift
+new file mode 100644
+index 000000000..081353911
+--- /dev/null
++++ b/macos/Sources/App/Stress/ViewLab.swift
+@@ -0,0 +1,153 @@
++import AppKit
++import SwiftUI
++
++@MainActor
++@Observable
++final class ViewLab {
++    static let shared = ViewLab()
++    var make: (@MainActor (Int) -> AnyView)?
++    var count = 12
++
++    static func row(_ i: Int) -> HStack<TupleView<(Text, Spacer, Text)>> {
++        HStack { Text("Choice number \(i)"); Spacer(minLength: 0); Text("x") }
++    }
++
++    static let cases: [(String, @MainActor (Int) -> AnyView)] = [
++        ("clear", { _ in AnyView(Color.clear.frame(height: 20)) }),
++        ("text", { AnyView(Text("Choice number \($0)")) }),
++        ("text font", { AnyView(Text("Choice number \($0)").font(.system(size: 13)).foregroundStyle(Theme.text).lineLimit(1)) }),
++        ("symbol", { _ in AnyView(Image(systemName: "bolt")) }),
++        ("symbol icon", { _ in AnyView(Image(systemName: "bolt").icon(.inline, .primary)) }),
++        ("symbol icon hidden", { _ in AnyView(Image(systemName: "bolt").icon(.inline).opacity(0).accessibilityHidden(true)) }),
++        ("row", { AnyView(row($0)) }),
++        ("row vstack", { i in AnyView(VStack(alignment: .leading, spacing: 1) { row(i) }) }),
++        ("row help", { AnyView(row($0).help("help text")) }),
++        ("row onHover", { AnyView(row($0).onHover { _ in }) }),
++        ("row continuousHover", { AnyView(row($0).onContinuousHover { _ in }) }),
++        ("row tap", { AnyView(row($0).contentShape(Rectangle()).onTapGesture {}) }),
++        ("row button", { i in AnyView(Button {} label: { row(i) }.buttonStyle(.plain)) }),
++        ("row button disabled", { i in AnyView(Button {} label: { row(i) }.buttonStyle(.plain).disabled(false)) }),
++        ("row primitive", { i in AnyView(Button {} label: { row(i) }.buttonStyle(LabStyle())) }),
++        ("row a11y label", { AnyView(row($0).accessibilityLabel("label")) }),
++        ("row a11y 3", { AnyView(row($0).accessibilityLabel("label").accessibilityValue("value").accessibilityAddTraits(.isSelected)) }),
++        ("row a11y combine", { AnyView(row($0).accessibilityElement(children: .combine).accessibilityAddTraits(.isButton).accessibilityAction {}) }),
++        ("row a11y ignore", { AnyView(row($0).accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton).accessibilityLabel("x").accessibilityAction {}) }),
++        ("row contextMenu", { AnyView(row($0).contextMenu { Button("One") {}; Button("Two") {} }) }),
++        ("row surface", { AnyView(row($0).rowSurface(selected: false, hovering: false)) }),
++        ("row surface on", { AnyView(row($0).rowSurface(selected: true, hovering: false)) }),
++        ("row opacity", { AnyView(row($0).opacity(0.9)) }),
++        ("row background", { AnyView(row($0).background(Theme.hover, in: RoundedRectangle(cornerRadius: 6, style: .continuous))) }),
++        ("row id", { AnyView(row($0).id($0)) }),
++        ("row frame", { AnyView(row($0).padding(.horizontal, 8).padding(.vertical, 5).frame(minHeight: 30)) }),
++        ("row focus", { AnyView(row($0).focusable().focusEffectDisabled()) }),
++        ("chrome button", { _ in AnyView(ChromeIconButton("Title", symbol: "bolt") {}) }),
++        ("composer icon", { _ in AnyView(ComposerIconButton(title: "Title", symbol: "bolt") {}) }),
++        ("chip", { _ in AnyView(ComposerChip(title: "Title")) }),
++        ("menu", { _ in AnyView(Menu { Button("One") {}; Button("Two") {}; Button("Three") {} } label: { Text("Open") } primaryAction: {}.menuStyle(.button).buttonStyle(.borderless).fixedSize()) }),
++        ("menu plain", { _ in AnyView(IconMenuButton(symbol: "plus", side: 26) { Button("One") {}; Button("Two") {} }) }),
++        ("tile", { _ in AnyView(ProjectTile(project: nil)) }),
++    ]
++
++    static func dumpControls(_ window: NSWindow) {
++        func walk(_ view: NSView) {
++            if let control = view as? NSSegmentedControl {
++                print("SEG \(type(of: control)) cell \(control.cell.map { "\(type(of: $0))" } ?? "-") frame \(control.frame) style \(control.segmentStyle.rawValue) tracking \(control.trackingMode.rawValue) size \(control.controlSize.rawValue) shape \(control.borderShape.rawValue) font \(control.font.map { "\($0)" } ?? "-") enabled \(control.isEnabled) distribution \(control.segmentDistribution.rawValue) fitting \(control.fittingSize) intrinsic \(control.intrinsicContentSize) super \(control.superview.map { "\(type(of: $0)) \($0.frame)" } ?? "-")")
++                for index in 0..<control.segmentCount {
++                    print("SEG   \(index) label \(control.label(forSegment: index) ?? "-") image \(control.image(forSegment: index).map { "\($0.size) template \($0.isTemplate)" } ?? "-") scaling \(control.imageScaling(forSegment: index).rawValue) width \(control.width(forSegment: index)) menu \(control.menu(forSegment: index).map { "\($0.items.map(\.title)) delegate \($0.delegate.map { "\(type(of: $0))" } ?? "-")" } ?? "-") indicator \(control.showsMenuIndicator(forSegment: index)) alignment \(control.alignment(forSegment: index).rawValue) enabled \(control.isEnabled(forSegment: index)) tooltip \(control.toolTip(forSegment: index) ?? "-")")
++                }
++                for key in ["bezelStyle", "_isBorderless", "showsBorderOnlyWhileMouseInside", "backgroundStyle"] where control.cell?.responds(to: Selector((key))) == true { print("SEG   \(key) \(control.cell?.value(forKey: key) ?? "nil")") }
++            }
++            view.subviews.forEach(walk)
++        }
++        if let content = window.contentView?.superview { walk(content) }
++    }
++
++    static func run(_ store: StudioStore) async {
++        let lab = shared
++        var base = 0.0
++        let single = ProcessInfo.processInfo.environment["DIAG_LAB"] == "singles"
++        lab.count = single ? 1 : 12
++        for (name, make) in single ? singles(store) : cases + labRows(store) {
++            var opens: [Double] = [], closes: [Double] = []
++            for _ in 0..<9 {
++                try? await Task.sleep(for: .milliseconds(25))
++                let before = Diag.mainCPU
++                Diag.event("act", "open \(name)")
++                lab.make = make
++                try? await Task.sleep(for: .milliseconds(90))
++                let shown = Diag.mainCPU
++                Diag.event("act", "close \(name)")
++                lab.make = nil
++                try? await Task.sleep(for: .milliseconds(60))
++                opens.append((shown - before) * 1000)
++                closes.append((Diag.mainCPU - shown) * 1000)
++            }
++            let first = opens[0]
++            opens = opens.dropFirst(2).sorted()
++            closes = closes.dropFirst(2).sorted()
++            if name == "clear" { base = opens[3] }
++            print(String(format: "LAB %@ open %.1f close %.1f first %.1f each %.2f", name.padding(toLength: 24, withPad: " ", startingAt: 0), opens[3], closes[3], first, (opens[3] - base) / Double(lab.count)))
++        }
++    }
++
++    static func labRows(_ store: StudioStore) -> [(String, @MainActor (Int) -> AnyView)] {
++        [
++            ("PICKER row", { i in labPicker(i, symbol: nil) }),
++            ("PICKER row symbol", { i in labPicker(i, symbol: "bolt") }),
++            ("PALETTE row", { i in labPalette(i) }),
++            ("LAUNCHER row", { i in labLauncher(i) }),
++            ("MODEL row", { i in labModel(i, store) }),
++        ]
++    }
++}
++
++private struct LabStyle: ButtonStyle {
++    func makeBody(configuration: Configuration) -> some View { configuration.label }
++}
++
++struct ViewLabHost: View {
++    var body: some View {
++        if let make = ViewLab.shared.make {
++            VStack(alignment: .leading, spacing: 0) {
++                ForEach(0..<ViewLab.shared.count, id: \.self) { make($0) }
++            }
++            .frame(width: ViewLab.shared.count == 1 ? 760 : 320)
++        }
++    }
++}
++
++extension ViewLab {
++    static func singles(_ store: StudioStore) -> [(String, @MainActor (Int) -> AnyView)] {
++        func rows(_ count: Int, _ symbol: Bool) -> [PickerRow] { (0..<count).map { index in PickerRow(id: "r\(index)", title: "Choice number \(index)", symbol: symbol ? "bolt" : nil, checked: index == 1) {} } }
++        let long = "Here is a paragraph with **bold** words and `code` in it, long enough to wrap over two or three lines of the column.\n\n- one item\n- another item\n\n```swift\nlet a = 1\nprint(a)\n```\n"
++        var all: [(String, @MainActor (Int) -> AnyView)] = [
++            ("clear", { _ in AnyView(Color.clear.frame(height: 20)) }),
++            ("scroll empty", { _ in AnyView(ScrollView { Text("x") }.frame(height: 200)) }),
++            ("scroll lazy", { _ in AnyView(ScrollView { LazyVStack { Text("x") } }.frame(height: 200)) }),
++            ("scroll lazy fixed", { _ in AnyView(ScrollView { LazyVStack { Text("x") } }.frame(maxHeight: 200).fixedSize(horizontal: false, vertical: true)) }),
++            ("scroll reader", { _ in AnyView(ScrollViewReader { _ in ScrollView { Text("x") }.frame(height: 200) }) }),
++            ("textfield", { _ in AnyView(TextField("Search", text: .constant("")).textFieldStyle(.plain)) }),
++            ("focusable keys", { _ in AnyView(Text("x").focusable().focusEffectDisabled().onKeyPress(phases: [.down, .repeat]) { _ in .ignored }) }),
++            ("toggle mini", { _ in AnyView(Toggle(isOn: .constant(true)) { Text("x") }.toggleStyle(.switch).controlSize(.mini)) }),
++            ("shadow card", { _ in AnyView(Text("x").frame(width: 300, height: 200).background(Theme.overlay, in: RoundedRectangle(cornerRadius: 14, style: .continuous)).shadow(color: Theme.shadow, radius: 24, y: 10)) }),
++            ("PICKER 5", { _ in AnyView(PickerPanel(title: "Thinking", rows: rows(5, false), width: 220) {}) }),
++            ("PICKER 12", { _ in AnyView(PickerPanel(title: "Thinking", rows: rows(12, true), width: 220) {}) }),
++            ("PICKER search", { _ in AnyView(PickerPanel(rows: rows(12, true), query: .constant(""), width: 220) {}) }),
++            ("MODEL PANEL", { _ in AnyView(ModelPickerPanel(store: store) {}) }),
++            ("PALETTE", { _ in AnyView(CommandPalette(store: store, page: .root)) }),
++            ("RIGHT PANEL", { _ in AnyView(RightPanelView(store: store).frame(width: 400, height: 500)) }),
++            ("HEADER", { _ in AnyView(ThreadHeaderBar(store: store, leadingInset: 16, trailingInset: 76).frame(width: 700)) }),
++            ("TOGGLES", { _ in AnyView(PanelToggles(store: store)) }),
++            ("CHROME", { _ in AnyView(WindowChrome(store: store)) }),
++            ("NOTICES", { _ in AnyView(NoticeStack(store: store)) }),
++            ("COMPOSER", { _ in AnyView(ComposerView(store: store).frame(width: 700)) }),
++            ("STRIP", { _ in AnyView(ThreadContextStrip(store: store).frame(width: 700)) }),
++            ("SIDEBAR", { _ in AnyView(SidebarView(store: store).frame(width: 272, height: 600)) }),
++            ("MARKDOWN", { _ in AnyView(MarkdownView(text: long).frame(width: 600)) }),
++        ]
++        for (index, row) in store.conversation.rows.enumerated() {
++            all.append(("ROW \(index) \(String(describing: row).prefix(14))", { _ in AnyView(TimelineRowView(row: row, store: store).frame(width: 700)) }))
++        }
++        return all
++    }
++}
+diff --git a/macos/Sources/App/Stress/Warmup.swift b/macos/Sources/App/Stress/Warmup.swift
+new file mode 100644
+index 000000000..ba5531ae7
+--- /dev/null
++++ b/macos/Sources/App/Stress/Warmup.swift
+@@ -0,0 +1,46 @@
++import AppKit
++import SwiftUI
++
++@MainActor
++enum Warmup {
++    static func run(_ store: StudioStore, _ steps: Set<String>) async {
++        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: .borderless, backing: .buffered, defer: false)
++        window.isReleasedWhenClosed = false
++        func host(_ name: String, _ view: some View) async {
++            guard steps.contains(name) else { return }
++            let start = Diag.now
++            let hosting = NSHostingView(rootView: view)
++            hosting.frame = NSRect(x: 0, y: 0, width: 900, height: 700)
++            window.contentView = hosting
++            hosting.layoutSubtreeIfNeeded()
++            let laid = Diag.now
++            if steps.contains("draw"), let image = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) {
++                hosting.cacheDisplay(in: hosting.bounds, to: image)
++            }
++            print(String(format: "WARM %@ layout %.0f ms draw %.0f ms", name, (laid - start) * 1000, (Diag.now - laid) * 1000))
++            try? await Task.sleep(for: .milliseconds(30))
++        }
++        await host("panel", RightPanelView(store: store))
++        await host("palette", CommandPalette(store: store, page: .root))
++        await host("terminal", TerminalDrawerView(store: store))
++        if steps.contains("popover") {
++            let start = Diag.now
++            window.contentView = NSView(frame: NSRect(x: 0, y: 0, width: 100, height: 40))
++            window.alphaValue = 0
++            window.ignoresMouseEvents = true
++            window.orderBack(nil)
++            let popover = NSPopover()
++            popover.behavior = .applicationDefined
++            popover.animates = false
++            popover.contentViewController = NSHostingController(rootView: PickerPanel(title: "Thinking", rows: ThinkingMenu.rows(levels: ["low", "high"], current: "low") { _ in }, width: 220) {})
++            if let anchor = window.contentView { popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY) }
++            popover.contentViewController?.view.window?.alphaValue = 0
++            print("WARM popover shown \(popover.isShown) window \(popover.contentViewController?.view.window?.frame ?? .zero) key \(NSApp.keyWindow?.title ?? "none")")
++            popover.close()
++            print(String(format: "WARM popover %.0f ms", (Diag.now - start) * 1000))
++            try? await Task.sleep(for: .milliseconds(30))
++        }
++        window.contentView = nil
++        window.close()
++    }
++}
+diff --git a/macos/Sources/App/StudioCommands.swift b/macos/Sources/App/StudioCommands.swift
+index 13cb1d888..efdb7715e 100644
+--- a/macos/Sources/App/StudioCommands.swift
++++ b/macos/Sources/App/StudioCommands.swift
+@@ -44,16 +44,17 @@ struct MenuState: Equatable {
+ 
+ @MainActor
+ final class CommandRefresh: ObservableObject {
+-    private static let coalescing = Duration.milliseconds(200)
++    private static let quiet = Duration.seconds(1)
+ 
+     private let store: StudioStore
+     private var known: Set<String> = []
+-    private var scheduled = false
++    private var pending: Task<Void, Never>?
+     private(set) var state = MenuState()
+ 
+     init(store: StudioStore) {
+         self.store = store
+         track()
++        NotificationCenter.default.addObserver(self, selector: #selector(menuOpened(_:)), name: NSMenu.didBeginTrackingNotification, object: nil)
+     }
+ 
+     func command(_ id: String) -> MenuCommand {
+@@ -66,16 +67,26 @@ final class CommandRefresh: ObservableObject {
+     }
+ 
+     private func schedule() {
+-        guard !scheduled else { return }
+-        scheduled = true
+-        Task { @MainActor [weak self] in
+-            try? await Task.sleep(for: Self.coalescing)
+-            self?.scheduled = false
+-            self?.track()
++        guard pending == nil else { return }
++        pending = Task {
++            var seen = snapshot()
++            while (try? await Task.sleep(for: Self.quiet)) != nil {
++                let next = snapshot()
++                if next == seen { return track() }
++                seen = next
++            }
++        }
++    }
++
++    @objc private func menuOpened(_ notification: Notification) {
++        if notification.object as? NSMenu === NSApp.mainMenu {
++            track()
+         }
+     }
+ 
+     private func track() {
++        pending?.cancel()
++        pending = nil
+         let next = withObservationTracking {
+             snapshot()
+         } onChange: { [weak self] in
+@@ -150,7 +161,7 @@ struct StudioCommands: Commands {
+             }
+         }
+         CommandGroup(replacing: .saveItem) {
+-            Button("Close Window") { NSApp.keyWindow?.performClose(nil) }
++            Button("Close Window") { store.closeWindow(NSApp.keyWindow) }
+                 .keyboardShortcut("w", modifiers: [.command, .shift])
+         }
+         CommandGroup(replacing: .undoRedo) {
+diff --git a/macos/Sources/Design/PickerPanel.swift b/macos/Sources/Design/PickerPanel.swift
+index 6ed51d352..b4b178672 100644
+--- a/macos/Sources/Design/PickerPanel.swift
++++ b/macos/Sources/Design/PickerPanel.swift
+@@ -48,6 +48,8 @@ private struct PickerGroup: Identifiable {
+ }
+ 
+ struct PickerPanel: View {
++    private static let unscrolledRows = 7
++
+     let title: String?
+     let rows: [PickerRow]
+     let query: Binding<String>?
+@@ -80,6 +82,7 @@ struct PickerPanel: View {
+         self.width = width
+         self.maxHeight = maxHeight
+         self.dismiss = dismiss
++        _highlighted = State(initialValue: Self.initialHighlight(rows))
+     }
+ 
+     var body: some View {
+@@ -105,10 +108,7 @@ struct PickerPanel: View {
+             .frame(width: width)
+             .modifier(PickerKeyFocus(active: query == nil, focused: $focused) { handle($0, proxy: proxy) })
+         }
+-        .onAppear {
+-            highlighted = initialHighlight
+-            focused = true
+-        }
++        .onAppear { focused = true }
+         .onChange(of: rows.map(\.id)) { resync() }
+     }
+ 
+@@ -127,34 +127,42 @@ struct PickerPanel: View {
+         .frame(height: 36)
+     }
+ 
+-    private var list: some View {
+-        ScrollView {
+-            LazyVStack(alignment: .leading, spacing: 0) {
+-                if let title {
+-                    header(title, first: true)
+-                }
+-                ForEach(groups) { group in
+-                    if let section = group.title {
+-                        header(section, first: group.id == 0 && title == nil)
+-                    } else if group.id > 0 {
+-                        Hairline()
+-                            .padding(.horizontal, 4)
+-                            .padding(.vertical, 5)
+-                    }
+-                    ForEach(group.rows) { row in
+-                        PickerRowView(row: row, highlighted: highlighted == row.id) {
+-                            hover(row)
+-                        } activate: {
+-                            activate(row)
+-                        }
+-                        .id(row.id)
+-                    }
++    @ViewBuilder private var list: some View {
++        if query == nil, rows.count <= Self.unscrolledRows {
++            VStack(alignment: .leading, spacing: 0) { entries }
++                .padding(6)
++        } else {
++            ScrollView {
++                LazyVStack(alignment: .leading, spacing: 0) { entries }
++                    .padding(6)
++            }
++            .frame(maxHeight: maxHeight)
++            .fixedSize(horizontal: false, vertical: true)
++        }
++    }
++
++    @ViewBuilder private var entries: some View {
++        if let title {
++            header(title, first: true)
++        }
++        ForEach(groups) { group in
++            if let section = group.title {
++                header(section, first: group.id == 0 && title == nil)
++            } else if group.id > 0 {
++                Hairline()
++                    .padding(.horizontal, 4)
++                    .padding(.vertical, 5)
++            }
++            ForEach(group.rows) { row in
++                PickerRowView(row: row, highlighted: highlighted == row.id) {
++                    hover(row)
++                } activate: {
++                    activate(row)
+                 }
++                .equatable()
++                .id(row.id)
+             }
+-            .padding(6)
+         }
+-        .frame(maxHeight: maxHeight)
+-        .fixedSize(horizontal: false, vertical: true)
+     }
+ 
+     private func header(_ text: String, first: Bool) -> some View {
+@@ -179,7 +187,7 @@ struct PickerPanel: View {
+         return groups
+     }
+ 
+-    private var initialHighlight: String? {
++    private static func initialHighlight(_ rows: [PickerRow]) -> String? {
+         (rows.first { $0.checked && $0.enabled } ?? rows.first(where: \.enabled))?.id
+     }
+ 
+@@ -188,7 +196,7 @@ struct PickerPanel: View {
+         if let query, !query.wrappedValue.isEmpty {
+             highlighted = enabled.first?.id
+         } else if !enabled.contains(where: { $0.id == highlighted }) {
+-            highlighted = initialHighlight
++            highlighted = Self.initialHighlight(rows)
+         }
+     }
+ 
+@@ -276,53 +284,54 @@ private struct PickerKeyFocus: ViewModifier {
+     }
+ }
+ 
+-private struct PickerRowView: View {
++private struct PickerRowView: View, Equatable {
+     let row: PickerRow
+     let highlighted: Bool
+     let hover: () -> Void
+     let activate: () -> Void
+ 
++    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
++        let (left, right) = (lhs.row, rhs.row)
++        return lhs.highlighted == rhs.highlighted && left.id == right.id && left.title == right.title && left.symbol == right.symbol
++            && left.subtitle == right.subtitle && left.detail == right.detail && left.checked == right.checked
++            && left.enabled == right.enabled && left.destructive == right.destructive
++    }
++
+     var body: some View {
+-        Button(action: activate) {
+-            HStack(alignment: row.subtitle == nil ? .center : .firstTextBaseline, spacing: 8) {
+-                if let symbol = row.symbol {
+-                    Image(systemName: symbol)
+-                        .icon(.inline)
+-                        .foregroundStyle(row.destructive ? Theme.danger : Theme.text)
+-                        .frame(width: 18)
+-                        .accessibilityHidden(true)
+-                }
+-                labels
+-                Spacer(minLength: 0)
+-                if let detail = row.detail {
+-                    Text(detail)
+-                        .font(.system(size: 11.5))
+-                        .foregroundStyle(Theme.secondaryText)
+-                }
++        HStack(alignment: row.subtitle == nil ? .center : .firstTextBaseline, spacing: 8) {
++            if let symbol = row.symbol {
++                Image(systemName: symbol)
++                    .icon(.inline)
++                    .foregroundStyle(row.destructive ? Theme.danger : Theme.text)
++                    .frame(width: 18)
++            }
++            labels
++            Spacer(minLength: 0)
++            if let detail = row.detail {
++                Text(detail)
++                    .font(.system(size: 11.5))
++                    .foregroundStyle(Theme.secondaryText)
++            }
++            if row.checked {
+                 Image(systemName: "checkmark")
+                     .icon(.inline)
+                     .foregroundStyle(Theme.primary)
+                     .frame(width: 16)
+-                    .opacity(row.checked ? 1 : 0)
+-                    .accessibilityHidden(true)
+             }
+-            .padding(.horizontal, 8)
+-            .padding(.vertical, row.subtitle == nil ? 0 : 5)
+-            .frame(minHeight: 30)
+-            .contentShape(Rectangle())
+-            .rowSurface(selected: row.checked, hovering: highlighted && row.enabled)
+         }
+-        .buttonStyle(.plain)
+-        .disabled(!row.enabled)
++        .padding(.leading, 8)
++        .padding(.trailing, row.checked ? 8 : 32)
++        .padding(.vertical, row.subtitle == nil ? 0 : 5)
++        .frame(minHeight: 30)
++        .rowSurface(selected: row.checked, hovering: highlighted && row.enabled)
+         .opacity(row.enabled ? 1 : 0.45)
+         .onContinuousHover { phase in
+             if case .active = phase {
+                 hover()
+             }
+         }
+-        .accessibilityLabel(row.title)
+-        .accessibilityValue([row.subtitle, row.detail].compactMap { $0 }.joined(separator: ", "))
+-        .accessibilityAddTraits(row.checked ? .isSelected : [])
++        .rowButton(row.title, value: [row.subtitle, row.detail].compactMap { $0 }.joined(separator: ", "), selected: row.checked, action: activate)
++        .disabled(!row.enabled)
+     }
+ 
+     private var labels: some View {
+@@ -397,3 +406,7 @@ extension PickerChipButton where Panel == PickerPanel {
+         }
+     }
+ }
++
++@MainActor func labPicker(_ i: Int, symbol: String?) -> AnyView {
++    AnyView(PickerRowView(row: PickerRow(id: "r\(i)", title: "Choice number \(i)", symbol: symbol, checked: i == 1) {}, highlighted: i == 2, hover: {}, activate: {}))
++}
+diff --git a/macos/Sources/Design/ShellComponents.swift b/macos/Sources/Design/ShellComponents.swift
+index bc8c9a144..f97fc68d5 100644
+--- a/macos/Sources/Design/ShellComponents.swift
++++ b/macos/Sources/Design/ShellComponents.swift
+@@ -157,14 +157,15 @@ struct MenuNode: Identifiable {
+     let id: String
+     var title = ""
+     var symbol: String?
++    var image: NSImage?
+     var destructive = false
+     var enabled = true
+     var checked = false
+     var detail: String?
+     let kind: Kind
+ 
+-    static func action(_ title: String, symbol: String? = nil, destructive: Bool = false, enabled: Bool = true, checked: Bool = false, detail: String? = nil, perform: @escaping @MainActor () -> Void) -> MenuNode {
+-        MenuNode(id: title, title: title, symbol: symbol, destructive: destructive, enabled: enabled, checked: checked, detail: detail, kind: .action(perform))
++    static func action(_ title: String, symbol: String? = nil, image: NSImage? = nil, destructive: Bool = false, enabled: Bool = true, checked: Bool = false, detail: String? = nil, perform: @escaping @MainActor () -> Void) -> MenuNode {
++        MenuNode(id: title, title: title, symbol: symbol, image: image, destructive: destructive, enabled: enabled, checked: checked, detail: detail, kind: .action(perform))
+     }
+ 
+     static func submenu(_ title: String, symbol: String? = nil, enabled: Bool = true, _ children: [MenuNode]) -> MenuNode {
+@@ -265,7 +266,7 @@ enum NativeMenu {
+ 
+     private static func decorated(_ item: NSMenuItem, _ node: MenuNode) -> NSMenuItem {
+         item.isEnabled = node.enabled
+-        item.image = node.symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: node.title) }
++        item.image = node.image ?? node.symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: node.title) }
+         return item
+     }
+ 
+@@ -296,6 +297,123 @@ struct AnchorView: NSViewRepresentable {
+     }
+ }
+ 
++struct SplitMenuButton: NSViewRepresentable {
++    enum Icon: Equatable {
++        case symbol(String)
++        case image(NSImage)
++
++        fileprivate var image: NSImage? {
++            switch self {
++            case .symbol(let name):
++                NSImage(systemSymbolName: name, accessibilityDescription: nil)?
++                    .withSymbolConfiguration(.init(pointSize: IconSize.inline.points, weight: .regular))
++            case .image(let image): image
++            }
++        }
++    }
++
++    struct Face: Equatable {
++        let title: String
++        let icon: Icon?
++        let name: String
++        let help: String
++    }
++
++    let face: Face
++    let primary: (@MainActor () -> Void)?
++    let menu: @MainActor () -> [MenuNode]
++
++    func makeNSView(context _: Context) -> SplitMenuControl {
++        SplitMenuControl()
++    }
++
++    func updateNSView(_ control: SplitMenuControl, context: Context) {
++        control.show(face, enabled: context.environment.isEnabled, primary: primary, menu: menu)
++    }
++
++    func sizeThatFits(_: ProposedViewSize, nsView control: SplitMenuControl, context _: Context) -> CGSize? {
++        control.intrinsicContentSize
++    }
++}
++
++final class SplitMenuControl: NSView {
++    private static let height: CGFloat = 20
++    private static let arrowWidth: CGFloat = 24
++    private static let padding: CGFloat = 11
++
++    private let main = NSButton()
++    private let arrow = NSButton()
++    private var face: SplitMenuButton.Face?
++    private var primary: (@MainActor () -> Void)?
++    private var menuNodes: (@MainActor () -> [MenuNode])?
++
++    init() {
++        super.init(frame: .zero)
++        for (button, action) in [(main, #selector(runPrimary)), (arrow, #selector(openMenu))] {
++            button.isBordered = false
++            button.target = self
++            button.action = action
++            button.contentTintColor = .secondaryLabelColor
++            addSubview(button)
++        }
++        main.font = .systemFont(ofSize: NSFont.systemFontSize)
++        main.imageHugsTitle = true
++        arrow.imagePosition = .imageOnly
++        arrow.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?
++            .withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
++    }
++
++    @available(*, unavailable)
++    required init?(coder: NSCoder) {
++        nil
++    }
++
++    override var isFlipped: Bool { true }
++
++    override var intrinsicContentSize: NSSize {
++        NSSize(width: mainWidth + Self.arrowWidth, height: Self.height)
++    }
++
++    private var mainWidth: CGFloat {
++        ceil(main.intrinsicContentSize.width) + Self.padding
++    }
++
++    override func layout() {
++        super.layout()
++        main.frame = NSRect(x: 0, y: 0, width: bounds.width - Self.arrowWidth, height: bounds.height)
++        arrow.frame = NSRect(x: main.frame.maxX, y: 0, width: Self.arrowWidth, height: bounds.height)
++    }
++
++    func show(_ face: SplitMenuButton.Face, enabled: Bool, primary: (@MainActor () -> Void)?, menu: @escaping @MainActor () -> [MenuNode]) {
++        self.primary = primary
++        menuNodes = menu
++        main.isEnabled = enabled
++        arrow.isEnabled = enabled
++        guard face != self.face else { return }
++        self.face = face
++        main.title = face.title
++        main.image = face.icon?.image
++        main.imagePosition = face.title.isEmpty ? .imageOnly : .imageLeading
++        main.setAccessibilityLabel(face.name)
++        arrow.setAccessibilityLabel("\(face.name), more actions")
++        main.toolTip = face.help
++        arrow.toolTip = face.help
++        needsLayout = true
++    }
++
++    @objc private func runPrimary() {
++        if let primary {
++            primary()
++        } else {
++            openMenu()
++        }
++    }
++
++    @objc private func openMenu() {
++        NativeMenu.popUp(menuNodes?() ?? [], below: self)
++    }
++}
++
+ struct CoreShortcut {
+     private struct Modifier {
+         let names: [String]
+diff --git a/macos/Sources/Design/Theme.swift b/macos/Sources/Design/Theme.swift
+index a0850da6b..8f08158ac 100644
+--- a/macos/Sources/Design/Theme.swift
++++ b/macos/Sources/Design/Theme.swift
+@@ -165,6 +165,16 @@ extension View {
+         modifier(RowSurface(selected: selected, hovering: hovering))
+     }
+ 
++    func rowButton(_ label: String, value: String, selected: Bool = false, action: @escaping () -> Void) -> some View {
++        contentShape(Rectangle())
++            .onTapGesture(perform: action)
++            .accessibilityElement(children: .ignore)
++            .accessibilityLabel(label)
++            .accessibilityValue(value)
++            .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
++            .accessibilityAction(.default, action)
++    }
++
+     func hoverRowSurface(selected: Bool) -> some View {
+         modifier(HoverRowSurface(selected: selected))
+     }
+diff --git a/macos/Sources/Features/Conversation/ComposerControls.swift b/macos/Sources/Features/Conversation/ComposerControls.swift
+index 15f9645fc..d68a09ec6 100644
+--- a/macos/Sources/Features/Conversation/ComposerControls.swift
++++ b/macos/Sources/Features/Conversation/ComposerControls.swift
+@@ -494,38 +494,34 @@ private struct ModelRow: View {
+ 
+     var body: some View {
+         HStack(spacing: 8) {
+-            Button(action: select) {
+-                HStack(spacing: 8) {
+-                    Text(model.name)
+-                        .font(.system(size: 13))
+-                        .lineLimit(1)
+-                    if model.contextWindow > 0 {
+-                        Text(TokenCount(model.contextWindow).text)
+-                            .font(.system(size: 11.5))
+-                            .monospacedDigit()
+-                            .foregroundStyle(Theme.secondaryText)
+-                    }
+-                    Spacer(minLength: 0)
+-                    if let jump {
+-                        Text("⌘\(jump)")
+-                            .font(.system(size: 11))
+-                            .monospacedDigit()
+-                            .foregroundStyle(Theme.secondaryText.opacity(0.8))
+-                            .accessibilityHidden(true)
+-                    }
++            HStack(spacing: 8) {
++                Text(model.name)
++                    .font(.system(size: 13))
++                    .lineLimit(1)
++                if model.contextWindow > 0 {
++                    Text(TokenCount(model.contextWindow).text)
++                        .font(.system(size: 11.5))
++                        .monospacedDigit()
++                        .foregroundStyle(Theme.secondaryText)
++                }
++                Spacer(minLength: 0)
++                if let jump {
++                    Text("⌘\(jump)")
++                        .font(.system(size: 11))
++                        .monospacedDigit()
++                        .foregroundStyle(Theme.secondaryText.opacity(0.8))
++                }
++                if selected {
+                     Image(systemName: "checkmark")
+                         .icon(.inline)
+                         .foregroundStyle(Theme.primary)
+                         .frame(width: 16)
+-                        .opacity(selected ? 1 : 0)
+-                        .accessibilityHidden(true)
+                 }
+-                .opacity(hidden ? 0.55 : 1)
+-                .contentShape(Rectangle())
+             }
+-            .buttonStyle(.plain)
+-            .accessibilityLabel(model.name)
+-            .accessibilityAddTraits(selected ? .isSelected : [])
++            .padding(.trailing, selected ? 0 : 24)
++            .frame(maxHeight: .infinity)
++            .opacity(hidden ? 0.55 : 1)
++            .rowButton(model.name, value: "", selected: selected, action: select)
+             if hidden {
+                 Button(action: toggleHidden) {
+                     Image(systemName: "eye")
+@@ -536,7 +532,7 @@ private struct ModelRow: View {
+                 .buttonStyle(.plain)
+                 .help("Unhide model")
+                 .accessibilityLabel("Unhide \(model.name)")
+-            } else {
++            } else if favorite || hovering {
+                 Button(action: toggleFavorite) {
+                     Image(systemName: favorite ? "star.fill" : "star")
+                         .icon(.inline, .primary)
+@@ -544,9 +540,11 @@ private struct ModelRow: View {
+                         .contentShape(Rectangle())
+                 }
+                 .buttonStyle(.plain)
+-                .opacity(favorite || hovering ? 1 : 0)
+                 .help(favorite ? "Remove from favorites" : "Add to favorites")
+                 .accessibilityLabel(favorite ? "Remove \(model.name) from favorites" : "Add \(model.name) to favorites")
++            } else {
++                Color.clear
++                    .frame(width: 24, height: 24)
+             }
+         }
+         .padding(.horizontal, 8)
+@@ -834,3 +832,8 @@ struct BaseBranchButton: View {
+         }
+     }
+ }
++
++@MainActor func labModel(_ i: Int, _ store: StudioStore) -> AnyView {
++    guard let model = store.conversation.models.first else { return AnyView(Text("none")) }
++    return AnyView(ModelRow(model: model, selected: i == 0, favorite: false, hidden: false, jump: i + 1, select: {}, toggleFavorite: {}, toggleHidden: {}))
++}
+diff --git a/macos/Sources/Features/Conversation/ConversationView.swift b/macos/Sources/Features/Conversation/ConversationView.swift
+index a8f536287..32edae420 100644
+--- a/macos/Sources/Features/Conversation/ConversationView.swift
++++ b/macos/Sources/Features/Conversation/ConversationView.swift
+@@ -268,6 +268,7 @@ private struct TimelineSlot: View, Equatable {
+ 
+ private final class ScrollTracker {
+     var distance: CGFloat = 0
++    var note = ""
+     var top: UInt64?
+     var phase: ScrollPhase = .idle
+ 
+@@ -325,10 +326,13 @@ private struct TimelineScroll: View {
+         .onScrollGeometryChange(for: CGFloat.self) { geometry in
+             let distance = max(geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY, 0)
+             tracker.distance = distance
++            tracker.note = "content \(Int(geometry.contentSize.width))x\(geometry.contentSize.height) container \(Int(geometry.containerSize.width))x\(geometry.containerSize.height) insets \(geometry.contentInsets.top)/\(geometry.contentInsets.bottom) offset \(geometry.contentOffset.y) visible \(geometry.visibleRect.minY)..\(geometry.visibleRect.maxY) raw \(geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY)"
++            if Diag.raw, thread == store.conversation.selectedID { let note = tracker.note, id = thread.suffix(4); MainActor.assumeIsolated { Diag.event("raw", "\(id) \(note)") } }
+             return distance
+         } action: { _, _ in
+             guard focused else { return }
+             let distance = tracker.distance
++            if thread == store.conversation.selectedID { Diag.scroll("distance \(distance) follows \(store.conversation.followsEnd) \(thread.suffix(4)) \(tracker.note)") }
+             store.shell.probe.scroll = ScrollProbe(thread: thread, distance: distance, top: ownScrollProbe?.top)
+             if tracker.userDriven {
+                 follow(distance < Self.followSlack)
+@@ -354,6 +358,10 @@ private struct TimelineScroll: View {
+                 position.scrollTo(id: cursor)
+             }
+         }
++        .onChange(of: Gated(live: current, value: current ? store.panels.terminalOpen : nil)) { old, new in
++            guard Diag.off("termA"), old.live, new.live else { return }
++            if conversation.followsEnd { position.scrollTo(edge: .bottom) }
++        }
+         .onScrollTargetVisibilityChange(idType: UInt64.self, threshold: 0.3) { ids in
+             updateCurrentAnchor(visible: ids)
+         }
+diff --git a/macos/Sources/Features/Panels/RightPanelView.swift b/macos/Sources/Features/Panels/RightPanelView.swift
+index 553cbbec1..3265a0579 100644
+--- a/macos/Sources/Features/Panels/RightPanelView.swift
++++ b/macos/Sources/Features/Panels/RightPanelView.swift
+@@ -266,58 +266,50 @@ private struct LauncherRow: View {
+     @State private var hovering = false
+ 
+     var body: some View {
+-        Button(action: open) {
+-            HStack(spacing: 10) {
+-                Image(systemName: action.kind.symbol)
+-                    .icon(.control, .primary)
+-                    .frame(width: 22)
+-                    .accessibilityHidden(true)
+-                VStack(alignment: .leading, spacing: 1) {
+-                    HStack(spacing: 6) {
+-                        Text(action.kind.label)
+-                            .font(.system(size: 13))
+-                        if action.badge > 0 {
+-                            Text("\(action.badge)")
+-                                .font(.system(size: 10, weight: .semibold))
+-                                .monospacedDigit()
+-                                .foregroundStyle(.white)
+-                                .padding(.horizontal, 5)
+-                                .frame(minWidth: 16, minHeight: 16)
+-                                .background(Theme.primary, in: Capsule())
+-                        }
+-                    }
+-                    if let detail = copy.detail {
+-                        Text(detail)
+-                            .font(.system(size: 11.5))
+-                            .foregroundStyle(Theme.secondaryText)
+-                            .lineLimit(1)
++        HStack(spacing: 10) {
++            Image(systemName: action.kind.symbol)
++                .icon(.control, .primary)
++                .frame(width: 22)
++            VStack(alignment: .leading, spacing: 1) {
++                HStack(spacing: 6) {
++                    Text(action.kind.label)
++                        .font(.system(size: 13))
++                    if action.badge > 0 {
++                        Text("\(action.badge)")
++                            .font(.system(size: 10, weight: .semibold))
++                            .monospacedDigit()
++                            .foregroundStyle(.white)
++                            .padding(.horizontal, 5)
++                            .frame(minWidth: 16, minHeight: 16)
++                            .background(Theme.primary, in: Capsule())
+                     }
+                 }
+-                Spacer(minLength: 8)
+-                Text(String(action.kind.shortcut).uppercased())
+-                    .font(.system(size: 11, weight: .medium, design: .rounded))
+-                    .foregroundStyle(Theme.secondaryText)
+-                    .frame(width: 20, height: 20)
+-                    .background(Theme.input.opacity(0.6), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
++                if let detail = copy.detail {
++                    Text(detail)
++                        .font(.system(size: 11.5))
++                        .foregroundStyle(Theme.secondaryText)
++                        .lineLimit(1)
++                }
+             }
+-            .padding(.horizontal, 10)
+-            .frame(height: copy.detail == nil ? 34 : 44)
+-            .rowSurface(selected: false, hovering: hovering && action.available)
+-            .contentShape(Rectangle())
++            Spacer(minLength: 8)
++            Text(String(action.kind.shortcut).uppercased())
++                .font(.system(size: 11, weight: .medium, design: .rounded))
++                .foregroundStyle(Theme.secondaryText)
++                .frame(width: 20, height: 20)
++                .background(Theme.input.opacity(0.6), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+         }
+-        .buttonStyle(.plain)
+-        .disabled(!action.available)
++        .padding(.horizontal, 10)
++        .frame(height: copy.detail == nil ? 34 : 44)
++        .rowSurface(selected: false, hovering: hovering && action.available)
+         .opacity(action.available ? 1 : 0.45)
+         .onHover { hovering = $0 }
+-        .help(copy.help)
+-        .accessibilityLabel(action.kind.label)
+-        .accessibilityValue(copy.value)
++        .rowButton(action.kind.label, value: copy.value, action: open)
+         .accessibilityHint(copy.hint)
++        .disabled(!action.available)
+     }
+ 
+     private struct Copy {
+         let detail: String?
+-        let help: String
+         let value: String
+         let hint: String
+     }
+@@ -326,11 +318,10 @@ private struct LauncherRow: View {
+         let kind = action.kind
+         guard action.available else {
+             let hint = kind.unavailableHint
+-            return Copy(detail: hint, help: hint, value: hint, hint: hint)
++            return Copy(detail: hint, value: hint, hint: hint)
+         }
+         return Copy(
+             detail: kind.description,
+-            help: kind.label,
+             value: action.badge > 0 ? "\(action.badge) running" : kind.description ?? "",
+             hint: "Opens the \(kind.label) surface. Shortcut \(String(kind.shortcut).uppercased())."
+         )
+@@ -640,3 +631,7 @@ private struct AgentRow: View {
+         return ("checkmark", Theme.diffAdded)
+     }
+ }
++
++@MainActor func labLauncher(_ i: Int) -> AnyView {
++    AnyView(LauncherRow(action: PanelLauncherAction(kind: .files, available: true, badge: 0)) {})
++}
+diff --git a/macos/Sources/Features/Root/CommandDispatch.swift b/macos/Sources/Features/Root/CommandDispatch.swift
+index 6bacff3bc..f706b7bf8 100644
+--- a/macos/Sources/Features/Root/CommandDispatch.swift
++++ b/macos/Sources/Features/Root/CommandDispatch.swift
+@@ -105,7 +105,7 @@ extension StudioStore {
+         case "thread.close":
+             if let window = NSApp.keyWindow, window !== mainWindow { return { window.performClose(nil) } }
+             guard !(onThread && panels.rightPanelOpen) else { return nil }
+-            guard shell.route == .thread, conversation.selectedID != nil else { return { self.mainWindow?.performClose(nil) } }
++            guard shell.route == .thread, conversation.selectedID != nil else { return { self.closeWindow(self.mainWindow) } }
+             return { self.closeThread() }
+         case "thread.recentNext": return { self.cycleRecent(1) }
+         case "thread.recentPrevious": return { self.cycleRecent(-1) }
+diff --git a/macos/Sources/Features/Root/CommandPalette.swift b/macos/Sources/Features/Root/CommandPalette.swift
+index 7a7294024..d595667b7 100644
+--- a/macos/Sources/Features/Root/CommandPalette.swift
++++ b/macos/Sources/Features/Root/CommandPalette.swift
+@@ -379,6 +379,7 @@ struct CommandPalette: View {
+ 
+ private struct PaletteList: View {
+     private static let top = "palette-top"
++    private static let visibleRows = 12
+ 
+     let items: [PaletteItem]
+     let selection: PaletteSelection
+@@ -386,6 +387,7 @@ private struct PaletteList: View {
+ 
+     var body: some View {
+         let selected = items.isEmpty ? nil : min(selection.index, items.count - 1)
++        let full = items.count > Self.visibleRows
+         ScrollViewReader { proxy in
+             ScrollView {
+                 LazyVStack(alignment: .leading, spacing: 1) {
+@@ -398,29 +400,31 @@ private struct PaletteList: View {
+                             .padding(.vertical, 22)
+                     }
+                     ForEach(Array(items.enumerated()), id: \.element.id) { offset, item in
+-                        if offset == 0 || items[offset - 1].group != item.group {
+-                            Text(item.group)
+-                                .font(.system(size: 11, weight: .semibold))
+-                                .foregroundStyle(Theme.secondaryText)
+-                                .padding(.horizontal, 10)
+-                                .padding(.top, offset == 0 ? 4 : 10)
+-                                .padding(.bottom, 3)
+-                        }
+-                        PaletteRow(item: item, selected: offset == selected)
+-                            .id(item.id)
+-                            .onContinuousHover { phase in
+-                                if case .active = phase { selection.hover(offset) }
++                        VStack(alignment: .leading, spacing: 1) {
++                            if offset == 0 || items[offset - 1].group != item.group {
++                                Text(item.group)
++                                    .font(.system(size: 11, weight: .semibold))
++                                    .foregroundStyle(Theme.secondaryText)
++                                    .padding(.horizontal, 10)
++                                    .padding(.top, offset == 0 ? 4 : 10)
++                                    .padding(.bottom, 3)
+                             }
+-                            .onTapGesture { item.action() }
+-                            .accessibilityElement(children: .combine)
+-                            .accessibilityAddTraits(offset == selected ? [.isButton, .isSelected] : .isButton)
+-                            .accessibilityAction { item.action() }
++                            PaletteRow(item: item, selected: offset == selected)
++                                .onContinuousHover { phase in
++                                    if case .active = phase { selection.hover(offset) }
++                                }
++                                .onTapGesture { item.action() }
++                                .accessibilityElement(children: .combine)
++                                .accessibilityAddTraits(offset == selected ? [.isButton, .isSelected] : .isButton)
++                                .accessibilityAction { item.action() }
++                        }
++                        .id(item.id)
+                     }
+                 }
+                 .padding([.horizontal, .bottom], 6)
+             }
+-            .frame(maxHeight: 400)
+-            .fixedSize(horizontal: false, vertical: true)
++            .frame(minHeight: full ? 400 : 0, maxHeight: 400)
++            .fixedSize(horizontal: false, vertical: !full)
+             .scrollIndicators(.never)
+             .onChange(of: selection.reveal) {
+                 guard !items.isEmpty else { return }
+@@ -509,3 +513,9 @@ private struct PaletteRow: View {
+         }
+     }
+ }
++
++@MainActor func labPalette(_ i: Int) -> AnyView {
++    let item = PaletteItem(id: "p\(i)", group: "Actions", title: "Do the thing \(i)", subtitle: i % 2 == 0 ? "subtitle" : nil, icon: .symbol("folder"), shortcut: "⌘K") {}
++    return AnyView(PaletteRow(item: item, selected: i == 0).id(item.id).onContinuousHover { _ in }.onTapGesture {}
++        .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton).accessibilityAction {})
++}
+diff --git a/macos/Sources/Features/Root/EditorLauncher.swift b/macos/Sources/Features/Root/EditorLauncher.swift
+index b4876ad28..ae9ab1ff1 100644
+--- a/macos/Sources/Features/Root/EditorLauncher.swift
++++ b/macos/Sources/Features/Root/EditorLauncher.swift
+@@ -62,40 +62,21 @@ struct OpenInEditorButton: View, Equatable {
+     var body: some View {
+         let favorite = EditorLauncher.favorite(favoriteID)
+         let title = favorite.map { "Open in \($0.name)" } ?? "Open in editor"
+-        Menu {
+-            if EditorLauncher.installed.isEmpty {
+-                Text("No installed editors found")
++        SplitMenuButton(face: .init(title: "Open", icon: favorite.map { .image($0.icon) }, name: title, help: title)) {
++            if let favorite {
++                open(with: favorite)
+             }
+-            ForEach(EditorLauncher.installed) { app in
+-                Button {
++        } menu: {
++            guard !EditorLauncher.installed.isEmpty else { return [.action("No installed editors found", enabled: false) {}] }
++            return EditorLauncher.installed.map { app in
++                .action("Open in \(app.name)", image: app.icon) {
+                     favoriteID = app.id
+                     open(with: app)
+-                } label: {
+-                    Label {
+-                        Text("Open in \(app.name)")
+-                    } icon: {
+-                        Image(nsImage: app.icon).accessibilityHidden(true)
+-                    }
+-                }
+-            }
+-        } label: {
+-            HStack(spacing: 5) {
+-                if let favorite {
+-                    Image(nsImage: favorite.icon).accessibilityHidden(true)
+                 }
+-                Text("Open")
+-            }
+-        } primaryAction: {
+-            if let favorite {
+-                open(with: favorite)
+             }
+         }
+-        .menuStyle(.button)
+-        .buttonStyle(.borderless)
+         .fixedSize()
+         .disabled(!enabled)
+-        .help(title)
+-        .accessibilityLabel(title)
+     }
+ 
+     private func open(with app: EditorApp) {
+diff --git a/macos/Sources/Features/Root/GitActions.swift b/macos/Sources/Features/Root/GitActions.swift
+index 786e37d85..6d37eff4e 100644
+--- a/macos/Sources/Features/Root/GitActions.swift
++++ b/macos/Sources/Features/Root/GitActions.swift
+@@ -73,45 +73,35 @@ struct GitActionsButton: View {
+     var body: some View {
+         if let status = store.workspace.gitStatus[project], status.isRepo {
+             let action = GitPrimaryAction.resolve(status)
+-            Menu {
+-                Button("Commit…") { perform(.commit) }
+-                    .disabled(!GitPrimaryAction.canCommit(status))
+-                Button(status.upstream == nil ? "Publish Branch" : "Push") { perform(.push) }
+-                    .disabled(!GitPrimaryAction.canPush(status))
+-                Button("Pull") { perform(.pull) }
+-                    .disabled(!GitPrimaryAction.canPull(status))
+-                if GitPrimaryAction.canPull(status), status.ahead > 0 {
+-                    Button("Sync (Pull, then Push)") { perform(.sync) }
+-                }
+-                Divider()
+-                if let pull = status.pullRequest {
+-                    Button("View Pull Request #\(pull.number)") { perform(.viewPullRequest(pull.url)) }
+-                } else {
+-                    Button("Create Pull Request…") { perform(.createPullRequest) }
+-                        .disabled(!GitPrimaryAction.canCreatePullRequest(status))
+-                }
+-                if !status.hasRemote {
+-                    Button("Publish Repository…") { perform(.publish) }
+-                }
+-                Divider()
+-                Button("Refresh Status") { store.core.run { $0.gitStatus(project: project) } }
+-            } label: {
+-                HStack(spacing: 5) {
+-                    Image(systemName: action.label.symbol)
+-                        .icon(.inline)
+-                        .accessibilityHidden(true)
+-                    Text(action.label.title)
+-                }
+-            } primaryAction: {
+-                perform(action)
+-            }
+-            .menuStyle(.button)
+-            .buttonStyle(.borderless)
+-            .fixedSize()
+-            .help(GitPrimaryAction.hint(status))
+-            .accessibilityLabel("Git: \(action.label.title)")
+-            .accessibilityHint(GitPrimaryAction.hint(status))
++            let face = SplitMenuButton.Face(
++                title: action.label.title, icon: .symbol(action.label.symbol), name: "Git: \(action.label.title)", help: GitPrimaryAction.hint(status)
++            )
++            SplitMenuButton(face: face) { perform(action) } menu: { menu(status) }
++                .fixedSize()
++        }
++    }
++
++    private func menu(_ status: GitStatus) -> [MenuNode] {
++        var nodes: [MenuNode] = [
++            .action("Commit…", enabled: GitPrimaryAction.canCommit(status)) { perform(.commit) },
++            .action(status.upstream == nil ? "Publish Branch" : "Push", enabled: GitPrimaryAction.canPush(status)) { perform(.push) },
++            .action("Pull", enabled: GitPrimaryAction.canPull(status)) { perform(.pull) },
++        ]
++        if GitPrimaryAction.canPull(status), status.ahead > 0 {
++            nodes.append(.action("Sync (Pull, then Push)") { perform(.sync) })
++        }
++        nodes.append(.divider("pull-request"))
++        if let pull = status.pullRequest {
++            nodes.append(.action("View Pull Request #\(pull.number)") { perform(.viewPullRequest(pull.url)) })
++        } else {
++            nodes.append(.action("Create Pull Request…", enabled: GitPrimaryAction.canCreatePullRequest(status)) { perform(.createPullRequest) })
++        }
++        if !status.hasRemote {
++            nodes.append(.action("Publish Repository…") { perform(.publish) })
+         }
++        nodes.append(.divider("refresh"))
++        nodes.append(.action("Refresh Status") { store.core.run { $0.gitStatus(project: project) } })
++        return nodes
+     }
+ 
+     private func perform(_ action: GitPrimaryAction) {
+diff --git a/macos/Sources/Features/Root/KeyboardFocus.swift b/macos/Sources/Features/Root/KeyboardFocus.swift
+index 9c257ceba..eaeeaec33 100644
+--- a/macos/Sources/Features/Root/KeyboardFocus.swift
++++ b/macos/Sources/Features/Root/KeyboardFocus.swift
+@@ -69,6 +69,20 @@ extension StudioStore {
+         NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("main") == true } ?? NSApp.mainWindow
+     }
+ 
++    func keepMainWindow() {
++        let button = mainWindow?.standardWindowButton(.closeButton)
++        button?.target = mainWindow
++        button?.action = #selector(NSWindow.putAway(_:))
++    }
++
++    func closeWindow(_ window: NSWindow?) {
++        if window === mainWindow {
++            window?.putAway(nil)
++        } else {
++            window?.performClose(nil)
++        }
++    }
++
+     var availableRegions: [FocusRegion] {
+         var regions: [FocusRegion] = []
+         if shell.sidebarVisible { regions.append(.sidebar) }
+@@ -180,6 +194,16 @@ extension StudioStore {
+     }
+ }
+ 
++extension NSWindow {
++    @objc func putAway(_ sender: Any?) {
++        if styleMask.contains(.fullScreen) {
++            performClose(sender)
++        } else {
++            orderOut(sender)
++        }
++    }
++}
++
+ extension NSView {
+     func firstDescendant<T: NSView>(_ type: T.Type) -> T? {
+         for child in subviews {
+diff --git a/macos/Sources/Features/Root/ProjectScriptsControl.swift b/macos/Sources/Features/Root/ProjectScriptsControl.swift
+index 6b83ed72d..43332a173 100644
+--- a/macos/Sources/Features/Root/ProjectScriptsControl.swift
++++ b/macos/Sources/Features/Root/ProjectScriptsControl.swift
+@@ -16,56 +16,26 @@ struct ProjectScriptsControl: View {
+         let scripts = store.inbox.projectScripts[project] ?? []
+         let last = store.inbox.lastScript(project)
+         let preferred = scripts.first { $0.id == last } ?? scripts.first
+-        Group {
+-            if let preferred {
+-                Menu {
+-                    ForEach(scripts, id: \.id) { script in
+-                        Button {
+-                            store.runProjectScript(script, in: project)
+-                        } label: {
+-                            Text(script.name)
+-                            if let shortcut = CoreShortcut.display(script.keybinding) {
+-                                Text(shortcut)
+-                            }
+-                        }
+-                    }
+-                    Divider()
+-                    Button("Add Action…") { store.openProjectSettings(project) }
+-                    Button("Import from local-studio.json") { importScripts() }
+-                } label: {
+-                    HStack(spacing: 5) {
+-                        Image(systemName: symbol(preferred))
+-                            .icon(.inline)
+-                            .accessibilityHidden(true)
+-                        Text(preferred.name)
+-                            .lineLimit(1)
+-                    }
+-                } primaryAction: {
+-                    store.runProjectScript(preferred, in: project)
++        let name = preferred.map { "Run \($0.name)" } ?? "Project actions"
++        let face = SplitMenuButton.Face(
++            title: preferred?.name ?? "", icon: .symbol(preferred.map(symbol) ?? "play.fill"), name: name, help: preferred.map { "\(name): \($0.command)" } ?? name
++        )
++        SplitMenuButton(face: face, primary: preferred.map { script in { store.runProjectScript(script, in: project) } }, menu: { menu(scripts) })
++            .fixedSize()
++            .task(id: project) {
++                if store.inbox.projectScripts[project] == nil {
++                    store.inbox.loadProjectSettings(project)
+                 }
+-                .help("Run \(preferred.name): \(preferred.command)")
+-                .accessibilityLabel("Run \(preferred.name)")
+-            } else {
+-                Menu {
+-                    Button("Add Action…") { store.openProjectSettings(project) }
+-                    Button("Import from local-studio.json") { importScripts() }
+-                } label: {
+-                    Image(systemName: "play.fill")
+-                        .icon(.control)
+-                        .accessibilityHidden(true)
+-                }
+-                .help("Project actions")
+-                .accessibilityLabel("Project actions")
+-            }
+-        }
+-        .menuStyle(.button)
+-        .buttonStyle(.borderless)
+-        .fixedSize()
+-        .task(id: project) {
+-            if store.inbox.projectScripts[project] == nil {
+-                store.inbox.loadProjectSettings(project)
+             }
+-        }
++    }
++
++    private func menu(_ scripts: [ProjectScript]) -> [MenuNode] {
++        scripts.map { script in
++            .action(script.name, detail: CoreShortcut.display(script.keybinding)) { store.runProjectScript(script, in: project) }
++        } + (scripts.isEmpty ? [] : [.divider("scripts")]) + [
++            .action("Add Action…") { store.openProjectSettings(project) },
++            .action("Import from local-studio.json") { importScripts() },
++        ]
+     }
+ 
+     private func symbol(_ script: ProjectScript) -> String {
+diff --git a/macos/Sources/Features/Root/RootView.swift b/macos/Sources/Features/Root/RootView.swift
+index 849261ca1..9a7b6f37a 100644
+--- a/macos/Sources/Features/Root/RootView.swift
++++ b/macos/Sources/Features/Root/RootView.swift
+@@ -46,6 +46,8 @@ struct RootView: View {
+         .overlay(alignment: .top) {
+             PaletteLayer(store: store)
+         }
++        .overlay(alignment: .bottom) { if Diag.lab { LabAnchors().padding(.bottom, 60) } }
++        .overlay(alignment: .top) { if Diag.lab { ViewLabHost().padding(.top, 60) } }
+         .background(Theme.canvas)
+         .ignoresSafeArea(.container, edges: .top)
+         .toolbar {
+@@ -73,7 +75,10 @@ struct RootView: View {
+             CloneRepositorySheet(store: store)
+         }
+         .themeRoot()
+-        .onAppear { PageCommands.install(store) }
++        .onAppear {
++            PageCommands.install(store)
++            store.keepMainWindow()
++        }
+         .transaction { $0.disablesAnimations = true }
+     }
+ 
+diff --git a/macos/Sources/Features/Sidebar/Sidebar+Snapshots.swift b/macos/Sources/Features/Sidebar/Sidebar+Snapshots.swift
+index 7d96818b1..a624d080d 100644
+--- a/macos/Sources/Features/Sidebar/Sidebar+Snapshots.swift
++++ b/macos/Sources/Features/Sidebar/Sidebar+Snapshots.swift
+@@ -131,6 +131,24 @@ extension SnapshotCatalog {
+                 store.shell.palette = .root
+                 return AnyView(RootView(store: store))
+             },
++            SnapshotEntry(name: "narrow-1024-panel", size: CGSize(width: 1024, height: 677), focus: "t-active-1", updates: ShellFixtures.updates + ShellFixtures.focused) { store in
++                if !store.panels.rightPanelOpen { store.panels.toggleRightPanel() }
++                return AnyView(RootView(store: store))
++            },
++            SnapshotEntry(name: "narrow-760-panel", size: CGSize(width: 760, height: 532), focus: "t-active-1", updates: ShellFixtures.updates + ShellFixtures.focused) { store in
++                if !store.panels.rightPanelOpen { store.panels.toggleRightPanel() }
++                return AnyView(RootView(store: store))
++            },
++            SnapshotEntry(name: "narrow-1280-panel", size: CGSize(width: 1280, height: 800), focus: "t-active-1", updates: ShellFixtures.updates + ShellFixtures.focused) { store in
++                if !store.panels.rightPanelOpen { store.panels.toggleRightPanel() }
++                return AnyView(RootView(store: store))
++            },
++            SnapshotEntry(name: "narrow-760", size: CGSize(width: 760, height: 532), focus: "t-active-1", updates: ShellFixtures.updates + ShellFixtures.focused) { store in
++                AnyView(RootView(store: store))
++            },
++            SnapshotEntry(name: "narrow-draft", size: CGSize(width: 1024, height: 677), updates: ShellFixtures.updates) { store in
++                AnyView(RootView(store: store))
++            },
+             SnapshotEntry(name: "shell-window-page", size: CGSize(width: 1100, height: 640), updates: ShellFixtures.updates) { store in
+                 store.shell.route = .usage
+                 return AnyView(RootView(store: store))
+diff --git a/macos/Sources/Features/Studio/ConversationStore.swift b/macos/Sources/Features/Studio/ConversationStore.swift
+index b7e0e886b..fbe9db315 100644
+--- a/macos/Sources/Features/Studio/ConversationStore.swift
++++ b/macos/Sources/Features/Studio/ConversationStore.swift
+@@ -442,6 +442,7 @@ final class ConversationStore {
+         let info = Self.continued(info, previous: infoCache[thread])
+         infoCache[thread] = info
+         guard thread == self.thread, self.info != info else { return }
++        Diag.event("info", "\(self.info.map { "\($0)" } ?? "nil") => \(info)")
+         self.info = info
+     }
+ 
+diff --git a/macos/Sources/Features/Studio/StudioStore.swift b/macos/Sources/Features/Studio/StudioStore.swift
+index cd6eb9d87..079826cb6 100644
+--- a/macos/Sources/Features/Studio/StudioStore.swift
++++ b/macos/Sources/Features/Studio/StudioStore.swift
+@@ -144,6 +144,7 @@ final class StudioStore {
+     func receive(_ updates: [Update]) {
+         ticks += 1
+         appliedUpdates += updates.count
++        Diag.event("core", updates.map { String(String(describing: $0).prefix(34)) }.joined(separator: " | "))
+         for update in updates {
+             apply(update)
+         }
