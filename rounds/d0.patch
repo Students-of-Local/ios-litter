@@ -495,10 +495,10 @@ index 22281f0c0..52013c396 100644
      }
 diff --git a/macos/Sources/App/Stress/Diag.swift b/macos/Sources/App/Stress/Diag.swift
 new file mode 100644
-index 000000000..f323c0676
+index 000000000..89b5707c9
 --- /dev/null
 +++ b/macos/Sources/App/Stress/Diag.swift
-@@ -0,0 +1,298 @@
+@@ -0,0 +1,324 @@
 +import AppKit
 +import Darwin
 +import Foundation
@@ -797,6 +797,32 @@ index 000000000..f323c0676
 +        print("GRAPH wrote \(name), tmp \(NSTemporaryDirectory())")
 +    }
 +}
++
++extension Diag {
++    private static var lastCommitted = ""
++    private(set) static var shorts: [(what: String, points: CGFloat)] = []
++    static var doing = ""
++
++    static func watchCommitted(_ window: NSWindow, _ store: StudioStore) {
++        let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, CFIndex.max) { _, _ in
++            MainActor.assumeIsolated {
++                guard store.conversation.thread != nil, let frame = store.shell.keys.frames[.timeline], let content = window.contentView, let root = content.superview,
++                      let hit = root.hitTest(NSPoint(x: frame.midX, y: content.bounds.height - frame.minY - 60)),
++                      let scroll = sequence(first: hit, next: \.superview).compactMap({ $0 as? NSScrollView }).last, let document = scroll.documentView else { return }
++                let clip = scroll.contentView.bounds
++                let height = document.frame.height
++                let bottom = scroll.contentInsets.bottom
++                let short = max(height + bottom - clip.maxY, 0)
++                let text = String(format: "short %.0f document %.0f clip %.0f..%.0f inset %.0f follows %@", short, height, clip.minY, clip.maxY, bottom, "\(store.conversation.followsEnd)")
++                guard text != lastCommitted else { return }
++                lastCommitted = text
++                event("committed", text)
++                if short > 2, store.conversation.followsEnd { shorts.append((doing, short)) }
++            }
++        }
++        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
++    }
++}
 diff --git a/macos/Sources/App/Stress/FrameMonitor.swift b/macos/Sources/App/Stress/FrameMonitor.swift
 index b72b29799..d2beb38c2 100644
 --- a/macos/Sources/App/Stress/FrameMonitor.swift
@@ -833,7 +859,7 @@ index b72b29799..d2beb38c2 100644
              }
          }
 diff --git a/macos/Sources/App/Stress/StressHarness.swift b/macos/Sources/App/Stress/StressHarness.swift
-index 234ed0daa..0ac48ad9c 100644
+index 234ed0daa..3238ad297 100644
 --- a/macos/Sources/App/Stress/StressHarness.swift
 +++ b/macos/Sources/App/Stress/StressHarness.swift
 @@ -153,6 +153,7 @@ final class StressHarness: NSObject {
@@ -876,7 +902,7 @@ index 234ed0daa..0ac48ad9c 100644
              clickMonitor.map(NSEvent.removeMonitor)
              finish()
          } catch {
-@@ -202,6 +207,117 @@ final class StressHarness: NSObject {
+@@ -202,6 +207,149 @@ final class StressHarness: NSObject {
          }
      }
  
@@ -886,6 +912,11 @@ index 234ed0daa..0ac48ad9c 100644
 +        try await seed.run()
 +        window.setContentSize(NSSize(width: 1_024, height: 677))
 +        try await Task.sleep(for: .seconds(1))
++        if let steps = ProcessInfo.processInfo.environment["DIAG_WARMUP"] {
++            await Warmup.run(store, Set(steps.split(separator: ",").map(String.init)))
++            try await Task.sleep(for: .seconds(1))
++            print("WARM responder \(Screen.responder(in: window))")
++        }
 +        Diag.watchPasses()
 +        Diag.begin()
 +        let order = store.inbox.visibleOrder
@@ -924,11 +955,38 @@ index 234ed0daa..0ac48ad9c 100644
 +            store.stop()
 +            exit(0)
 +        }
++        if ProcessInfo.processInfo.environment["DIAG_TERM"] != nil {
++            for thread in order { store.open(thread); try await Task.sleep(for: .milliseconds(400)) }
++            Diag.watchCommitted(window, store)
++            for height in [440, 490, 560, 677, 800] {
++                window.setContentSize(NSSize(width: 1_024, height: height))
++                try await Task.sleep(for: .milliseconds(500))
++                for thread in order {
++                    store.open(thread)
++                    try await Task.sleep(for: .milliseconds(400))
++                    for (key, count) in [("cmd+j", 4), ("cmd+option+b", 2), ("cmd+b", 2)] {
++                        for index in 0..<count {
++                            Diag.doing = "\(key) \(index % 2) height \(height) thread \(thread.suffix(4))"
++                            Diag.event("toggle", Diag.doing)
++                            press(key, window)
++                            try await Task.sleep(for: .milliseconds(350))
++                        }
++                    }
++                }
++            }
++            print("BENCH short commits: \(Diag.shorts.count)")
++            for (what, points) in Diag.shorts { print("BENCH short \(Int(points)) pt after \(what)") }
++            Diag.end()
++            print("PASS bench")
++            store.stop()
++            exit(0)
++        }
 +        monitor.start(window: window)
++        Task { while true { monitor.progress(ticks: store.ticks); try? await Task.sleep(for: .seconds(1)) } }
 +        try await Task.sleep(for: .milliseconds(300))
 +        monitor.recording = true
 +        Diag.event("recording", "")
-+        for (name, act) in coldActions(window, order) {
++        for (name, act) in ProcessInfo.processInfo.environment["DIAG_WARM"] == nil ? coldActions(window, order) : [] {
 +            monitor.context = "cold " + name
 +            await Diag.measure("cold " + name, 1) { _ in act() }
 +            await Diag.measure("undo " + name, 1) { _ in act() }
@@ -994,7 +1052,7 @@ index 234ed0daa..0ac48ad9c 100644
      private func seedSend(_ text: String, in window: NSWindow, to thread: String?) async throws -> String {
          guard let index = try await sender.send(text, in: window, to: thread) else { throw StressFailure("“\(text)” could not be sent through the composer") }
          try await sender.reply(to: index)
-@@ -565,6 +681,7 @@ final class StressHarness: NSObject {
+@@ -565,6 +713,7 @@ final class StressHarness: NSObject {
          checkRows()
          let thread = store.conversation.thread
          if thread != previousThread {
@@ -1002,7 +1060,7 @@ index 234ed0daa..0ac48ad9c 100644
              if let previousThread, let top = lastTop[previousThread] {
                  expectedTop[previousThread] = followedEnd.contains(previousThread) ? nil : top
              }
-@@ -730,6 +847,7 @@ final class StressHarness: NSObject {
+@@ -730,6 +879,7 @@ final class StressHarness: NSObject {
          }
          guard scrolled.contains(thread) else {
              if scroll.distance > 2 {
@@ -1023,8 +1081,60 @@ index 0b28cf9de..068f0bfb6 100644
                  let text = Self.realPrompt(sent)
                  sent += 1
                  _ = try await deliver(text, project, thread, send)
+diff --git a/macos/Sources/App/Stress/Warmup.swift b/macos/Sources/App/Stress/Warmup.swift
+new file mode 100644
+index 000000000..ba5531ae7
+--- /dev/null
++++ b/macos/Sources/App/Stress/Warmup.swift
+@@ -0,0 +1,46 @@
++import AppKit
++import SwiftUI
++
++@MainActor
++enum Warmup {
++    static func run(_ store: StudioStore, _ steps: Set<String>) async {
++        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: .borderless, backing: .buffered, defer: false)
++        window.isReleasedWhenClosed = false
++        func host(_ name: String, _ view: some View) async {
++            guard steps.contains(name) else { return }
++            let start = Diag.now
++            let hosting = NSHostingView(rootView: view)
++            hosting.frame = NSRect(x: 0, y: 0, width: 900, height: 700)
++            window.contentView = hosting
++            hosting.layoutSubtreeIfNeeded()
++            let laid = Diag.now
++            if steps.contains("draw"), let image = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) {
++                hosting.cacheDisplay(in: hosting.bounds, to: image)
++            }
++            print(String(format: "WARM %@ layout %.0f ms draw %.0f ms", name, (laid - start) * 1000, (Diag.now - laid) * 1000))
++            try? await Task.sleep(for: .milliseconds(30))
++        }
++        await host("panel", RightPanelView(store: store))
++        await host("palette", CommandPalette(store: store, page: .root))
++        await host("terminal", TerminalDrawerView(store: store))
++        if steps.contains("popover") {
++            let start = Diag.now
++            window.contentView = NSView(frame: NSRect(x: 0, y: 0, width: 100, height: 40))
++            window.alphaValue = 0
++            window.ignoresMouseEvents = true
++            window.orderBack(nil)
++            let popover = NSPopover()
++            popover.behavior = .applicationDefined
++            popover.animates = false
++            popover.contentViewController = NSHostingController(rootView: PickerPanel(title: "Thinking", rows: ThinkingMenu.rows(levels: ["low", "high"], current: "low") { _ in }, width: 220) {})
++            if let anchor = window.contentView { popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY) }
++            popover.contentViewController?.view.window?.alphaValue = 0
++            print("WARM popover shown \(popover.isShown) window \(popover.contentViewController?.view.window?.frame ?? .zero) key \(NSApp.keyWindow?.title ?? "none")")
++            popover.close()
++            print(String(format: "WARM popover %.0f ms", (Diag.now - start) * 1000))
++            try? await Task.sleep(for: .milliseconds(30))
++        }
++        window.contentView = nil
++        window.close()
++    }
++}
 diff --git a/macos/Sources/Features/Conversation/ConversationView.swift b/macos/Sources/Features/Conversation/ConversationView.swift
-index a8f536287..6bdd22255 100644
+index a8f536287..32edae420 100644
 --- a/macos/Sources/Features/Conversation/ConversationView.swift
 +++ b/macos/Sources/Features/Conversation/ConversationView.swift
 @@ -268,6 +268,7 @@ private struct TimelineSlot: View, Equatable {
@@ -1049,6 +1159,17 @@ index a8f536287..6bdd22255 100644
              store.shell.probe.scroll = ScrollProbe(thread: thread, distance: distance, top: ownScrollProbe?.top)
              if tracker.userDriven {
                  follow(distance < Self.followSlack)
+@@ -354,6 +358,10 @@ private struct TimelineScroll: View {
+                 position.scrollTo(id: cursor)
+             }
+         }
++        .onChange(of: Gated(live: current, value: current ? store.panels.terminalOpen : nil)) { old, new in
++            guard Diag.off("termA"), old.live, new.live else { return }
++            if conversation.followsEnd { position.scrollTo(edge: .bottom) }
++        }
+         .onScrollTargetVisibilityChange(idType: UInt64.self, threshold: 0.3) { ids in
+             updateCurrentAnchor(visible: ids)
+         }
 diff --git a/macos/Sources/Features/Sidebar/Sidebar+Snapshots.swift b/macos/Sources/Features/Sidebar/Sidebar+Snapshots.swift
 index 7d96818b1..a624d080d 100644
 --- a/macos/Sources/Features/Sidebar/Sidebar+Snapshots.swift
