@@ -849,10 +849,10 @@ index d8ef1c105..dd06d9a7a 100644
                  _ = try await deliver(text, project, thread, send)
 diff --git a/macos/Sources/App/Stress/ViewLab.swift b/macos/Sources/App/Stress/ViewLab.swift
 new file mode 100644
-index 000000000..fd59cb7f6
+index 000000000..5fa17b90d
 --- /dev/null
 +++ b/macos/Sources/App/Stress/ViewLab.swift
-@@ -0,0 +1,153 @@
+@@ -0,0 +1,229 @@
 +import AppKit
 +import SwiftUI
 +
@@ -988,6 +988,14 @@ index 000000000..fd59cb7f6
 +            ("PICKER 5", { _ in AnyView(PickerPanel(rows: rows(5, false), width: 220) {}) }),
 +            ("PICKER 12", { _ in AnyView(PickerPanel(rows: rows(12, true), width: 220) {}) }),
 +            ("PICKER search", { _ in AnyView(PickerPanel(rows: rows(12, true), query: .constant(""), width: 220) {}) }),
++            ("CANVAS 5", { _ in AnyView(LabCanvasRows(count: 5)) }),
++            ("CANVAS 12", { _ in AnyView(LabCanvasRows(count: 12)) }),
++            ("CANVAS 24", { _ in AnyView(LabCanvasRows(count: 24)) }),
++            ("CANVAS 24 scroll", { _ in AnyView(ScrollView { LabCanvasRows(count: 24) }.frame(height: 380)) }),
++            ("APPKIT 5", { _ in AnyView(LabDrawnRows(count: 5).frame(width: 220, height: 150)) }),
++            ("APPKIT 12", { _ in AnyView(LabDrawnRows(count: 12).frame(width: 220, height: 360)) }),
++            ("APPKIT 24", { _ in AnyView(LabDrawnRows(count: 24).frame(width: 220, height: 720)) }),
++            ("APPKIT 24 scroll", { _ in AnyView(LabScrolledRows(count: 24).frame(width: 220, height: 380)) }),
 +            ("MODEL PANEL", { _ in AnyView(ModelPickerPanel(store: store) {}) }),
 +            ("PALETTE", { _ in AnyView(CommandPalette(store: store, page: .root)) }),
 +            ("RIGHT PANEL", { _ in AnyView(RightPanelView(store: store).frame(width: 400, height: 500)) }),
@@ -1004,6 +1012,74 @@ index 000000000..fd59cb7f6
 +            all.append(("ROW \(index) \(String(describing: row).prefix(14))", { _ in AnyView(TimelineRowView(row: row, store: store).frame(width: 700)) }))
 +        }
 +        return all
++    }
++}
++
++struct LabCanvasRows: View {
++    let count: Int
++
++    var body: some View {
++        Canvas { context, _ in
++            let bolt = context.resolve(Image(systemName: "bolt"))
++            for index in 0..<count {
++                let middle = CGFloat(index) * 30 + 15
++                let title = context.resolve(Text("Choice number \(index)").font(.system(size: 13)).foregroundStyle(Theme.text))
++                context.draw(bolt, at: CGPoint(x: 17, y: middle))
++                context.draw(title, at: CGPoint(x: 34, y: middle), anchor: .leading)
++            }
++        }
++        .frame(width: 220, height: CGFloat(count) * 30)
++        .font(.system(size: 12.5))
++    }
++}
++
++final class LabRowsView: NSView {
++    var count = 0
++    override var isFlipped: Bool { true }
++
++    override func draw(_ dirty: NSRect) {
++        let color = NSColor(Theme.text)
++        let style = NSMutableParagraphStyle()
++        style.lineBreakMode = .byTruncatingMiddle
++        let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: color, .paragraphStyle: style]
++        let bolt = NSImage(systemSymbolName: "bolt", accessibilityDescription: nil)?
++            .withSymbolConfiguration(.init(pointSize: 12.5, weight: .regular).applying(.init(paletteColors: [color])))
++        for index in 0..<count {
++            let top = CGFloat(index) * 30
++            guard top < dirty.maxY, top + 30 > dirty.minY else { continue }
++            if let bolt {
++                bolt.draw(in: NSRect(x: 17 - bolt.size.width / 2, y: top + 15 - bolt.size.height / 2, width: bolt.size.width, height: bolt.size.height))
++            }
++            ("Choice number \(index)" as NSString).draw(with: NSRect(x: 34, y: top + 7, width: 170, height: 16), options: [.usesLineFragmentOrigin], attributes: attributes)
++        }
++    }
++}
++
++struct LabDrawnRows: NSViewRepresentable {
++    let count: Int
++
++    func makeNSView(context: Context) -> LabRowsView { LabRowsView() }
++
++    func updateNSView(_ view: LabRowsView, context: Context) {
++        view.count = count
++        view.needsDisplay = true
++    }
++}
++
++struct LabScrolledRows: NSViewRepresentable {
++    let count: Int
++
++    func makeNSView(context: Context) -> NSScrollView {
++        let scroll = NSScrollView()
++        scroll.drawsBackground = false
++        scroll.hasVerticalScroller = true
++        scroll.documentView = LabRowsView(frame: NSRect(x: 0, y: 0, width: 220, height: CGFloat(count) * 30))
++        return scroll
++    }
++
++    func updateNSView(_ scroll: NSScrollView, context: Context) {
++        (scroll.documentView as? LabRowsView)?.count = count
++        scroll.documentView?.needsDisplay = true
 +    }
 +}
 diff --git a/macos/Sources/Design/PickerPanel.swift b/macos/Sources/Design/PickerPanel.swift
