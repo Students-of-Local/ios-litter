@@ -12,7 +12,7 @@ index f1e824e13..f22b708d3 100644
      }
 diff --git a/macos/Sources/App/Stress/Diag.swift b/macos/Sources/App/Stress/Diag.swift
 new file mode 100644
-index 000000000..9ac98f5f6
+index 000000000..b8814fda6
 --- /dev/null
 +++ b/macos/Sources/App/Stress/Diag.swift
 @@ -0,0 +1,383 @@
@@ -273,8 +273,8 @@ index 000000000..9ac98f5f6
 +            let instructionsBefore = instructions
 +            let before = mainCPU
 +            longest = 0
-+            woke = nil
 +            event("act", name)
++            woke = now
 +            let start = now
 +            try await act(index)
 +            let inline = now - start
@@ -533,7 +533,7 @@ index 000000000..2f6841b93
 +    }
 +}
 diff --git a/macos/Sources/App/Stress/StressHarness.swift b/macos/Sources/App/Stress/StressHarness.swift
-index ebb004e0d..cec5f6dc1 100644
+index ebb004e0d..d2b746f57 100644
 --- a/macos/Sources/App/Stress/StressHarness.swift
 +++ b/macos/Sources/App/Stress/StressHarness.swift
 @@ -152,6 +152,7 @@ final class StressHarness: NSObject {
@@ -582,7 +582,7 @@ index ebb004e0d..cec5f6dc1 100644
              clickMonitor.map(NSEvent.removeMonitor)
              finish()
          } catch {
-@@ -201,6 +208,225 @@ final class StressHarness: NSObject {
+@@ -201,6 +208,227 @@ final class StressHarness: NSObject {
          }
      }
  
@@ -717,6 +717,8 @@ index ebb004e0d..cec5f6dc1 100644
 +            for name in only.split(separator: ",").map(String.init) {
 +                switch name {
 +                case "switch": await Diag.measure("switch", 60) { store.open(order[$0 % order.count]) }
++                case "noop": await Diag.measure("noop", 40) { _ in press("escape", window) }
++                case "nothing": await Diag.measure("nothing", 40) { _ in }
 +                case "burst":
 +                    for round in 0..<8 {
 +                        await Diag.measure("burst", 1) { _ in
@@ -808,7 +810,7 @@ index ebb004e0d..cec5f6dc1 100644
      private func seedSend(_ text: String, in window: NSWindow, to thread: String?) async throws -> String {
          guard let index = try await sender.send(text, in: window, to: thread) else { throw StressFailure("“\(text)” could not be sent through the composer") }
          try await sender.reply(to: index)
-@@ -555,6 +781,7 @@ final class StressHarness: NSObject {
+@@ -555,6 +783,7 @@ final class StressHarness: NSObject {
          checkRows()
          let thread = store.conversation.thread
          if thread != previousThread {
@@ -816,7 +818,7 @@ index ebb004e0d..cec5f6dc1 100644
              if let previousThread, let top = lastTop[previousThread] {
                  expectedTop[previousThread] = followedEnd.contains(previousThread) ? nil : top
              }
-@@ -722,6 +949,7 @@ final class StressHarness: NSObject {
+@@ -722,6 +951,7 @@ final class StressHarness: NSObject {
          }
          guard scrolled.contains(thread) else {
              if scroll.distance > 2 {
@@ -824,7 +826,7 @@ index ebb004e0d..cec5f6dc1 100644
                  record("not at bottom", "\(thread) shown \(Int(scroll.distance)) pt above the end (follows end \(store.conversation.followsEnd)), after \(monitor.context)")
              }
              return
-@@ -750,6 +978,7 @@ final class StressHarness: NSObject {
+@@ -750,6 +980,7 @@ final class StressHarness: NSObject {
      }
  
      private func finish() {
