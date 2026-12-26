@@ -610,7 +610,7 @@ index 000000000..2f6841b93
 +    }
 +}
 diff --git a/macos/Sources/App/Stress/StressHarness.swift b/macos/Sources/App/Stress/StressHarness.swift
-index ebb004e0d..40ce77d0d 100644
+index ebb004e0d..106336147 100644
 --- a/macos/Sources/App/Stress/StressHarness.swift
 +++ b/macos/Sources/App/Stress/StressHarness.swift
 @@ -152,6 +152,7 @@ final class StressHarness: NSObject {
@@ -659,7 +659,7 @@ index ebb004e0d..40ce77d0d 100644
              clickMonitor.map(NSEvent.removeMonitor)
              finish()
          } catch {
-@@ -201,6 +208,185 @@ final class StressHarness: NSObject {
+@@ -201,6 +208,180 @@ final class StressHarness: NSObject {
          }
      }
  
@@ -669,11 +669,6 @@ index ebb004e0d..40ce77d0d 100644
 +        try await seed.run()
 +        window.setContentSize(NSSize(width: 1_024, height: 677))
 +        try await Task.sleep(for: .seconds(1))
-+        if let steps = ProcessInfo.processInfo.environment["DIAG_WARMUP"] {
-+            await Warmup.run(store, Set(steps.split(separator: ",").map(String.init)))
-+            try await Task.sleep(for: .seconds(1))
-+            print("WARM responder \(Screen.responder(in: window))")
-+        }
 +        Diag.watchPasses()
 +        Diag.begin()
 +        let order = store.inbox.visibleOrder
@@ -845,7 +840,7 @@ index ebb004e0d..40ce77d0d 100644
      private func seedSend(_ text: String, in window: NSWindow, to thread: String?) async throws -> String {
          guard let index = try await sender.send(text, in: window, to: thread) else { throw StressFailure("“\(text)” could not be sent through the composer") }
          try await sender.reply(to: index)
-@@ -555,6 +741,7 @@ final class StressHarness: NSObject {
+@@ -555,6 +736,7 @@ final class StressHarness: NSObject {
          checkRows()
          let thread = store.conversation.thread
          if thread != previousThread {
@@ -853,7 +848,7 @@ index ebb004e0d..40ce77d0d 100644
              if let previousThread, let top = lastTop[previousThread] {
                  expectedTop[previousThread] = followedEnd.contains(previousThread) ? nil : top
              }
-@@ -722,6 +909,7 @@ final class StressHarness: NSObject {
+@@ -722,6 +904,7 @@ final class StressHarness: NSObject {
          }
          guard scrolled.contains(thread) else {
              if scroll.distance > 2 {
@@ -861,7 +856,7 @@ index ebb004e0d..40ce77d0d 100644
                  record("not at bottom", "\(thread) shown \(Int(scroll.distance)) pt above the end (follows end \(store.conversation.followsEnd)), after \(monitor.context)")
              }
              return
-@@ -750,6 +938,7 @@ final class StressHarness: NSObject {
+@@ -750,6 +933,7 @@ final class StressHarness: NSObject {
      }
  
      private func finish() {
@@ -1061,58 +1056,6 @@ index 000000000..fd59cb7f6
 +            all.append(("ROW \(index) \(String(describing: row).prefix(14))", { _ in AnyView(TimelineRowView(row: row, store: store).frame(width: 700)) }))
 +        }
 +        return all
-+    }
-+}
-diff --git a/macos/Sources/App/Stress/Warmup.swift b/macos/Sources/App/Stress/Warmup.swift
-new file mode 100644
-index 000000000..a68de02e7
---- /dev/null
-+++ b/macos/Sources/App/Stress/Warmup.swift
-@@ -0,0 +1,46 @@
-+import AppKit
-+import SwiftUI
-+
-+@MainActor
-+enum Warmup {
-+    static func run(_ store: StudioStore, _ steps: Set<String>) async {
-+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: .borderless, backing: .buffered, defer: false)
-+        window.isReleasedWhenClosed = false
-+        func host(_ name: String, _ view: some View) async {
-+            guard steps.contains(name) else { return }
-+            let start = Diag.now
-+            let hosting = NSHostingView(rootView: view)
-+            hosting.frame = NSRect(x: 0, y: 0, width: 900, height: 700)
-+            window.contentView = hosting
-+            hosting.layoutSubtreeIfNeeded()
-+            let laid = Diag.now
-+            if steps.contains("draw"), let image = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) {
-+                hosting.cacheDisplay(in: hosting.bounds, to: image)
-+            }
-+            print(String(format: "WARM %@ layout %.0f ms draw %.0f ms", name, (laid - start) * 1000, (Diag.now - laid) * 1000))
-+            try? await Task.sleep(for: .milliseconds(30))
-+        }
-+        await host("panel", RightPanelView(store: store))
-+        await host("palette", CommandPalette(store: store, page: .root))
-+        await host("terminal", TerminalDrawerView(store: store))
-+        if steps.contains("popover") {
-+            let start = Diag.now
-+            window.contentView = NSView(frame: NSRect(x: 0, y: 0, width: 100, height: 40))
-+            window.alphaValue = 0
-+            window.ignoresMouseEvents = true
-+            window.orderBack(nil)
-+            let popover = NSPopover()
-+            popover.behavior = .applicationDefined
-+            popover.animates = false
-+            popover.contentViewController = NSHostingController(rootView: PickerPanel(rows: ThinkingMenu.rows(levels: ["low", "high"], current: "low") { _ in }, width: 220) {})
-+            if let anchor = window.contentView { popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY) }
-+            popover.contentViewController?.view.window?.alphaValue = 0
-+            print("WARM popover shown \(popover.isShown) window \(popover.contentViewController?.view.window?.frame ?? .zero) key \(NSApp.keyWindow?.title ?? "none")")
-+            popover.close()
-+            print(String(format: "WARM popover %.0f ms", (Diag.now - start) * 1000))
-+            try? await Task.sleep(for: .milliseconds(30))
-+        }
-+        window.contentView = nil
-+        window.close()
 +    }
 +}
 diff --git a/macos/Sources/App/StudioCommands.swift b/macos/Sources/App/StudioCommands.swift
@@ -2480,27 +2423,15 @@ index 30f165432..0bea4c368 100644
              if let undo = store.inbox.undo {
                  UndoNotice(undo: undo, store: store)
              }
-diff --git a/macos/Sources/Features/Studio/ConversationStore.swift b/macos/Sources/Features/Studio/ConversationStore.swift
-index ffedeba25..57c759152 100644
---- a/macos/Sources/Features/Studio/ConversationStore.swift
-+++ b/macos/Sources/Features/Studio/ConversationStore.swift
-@@ -444,6 +444,7 @@ final class ConversationStore {
-         let info = Self.continued(info, previous: infoCache[thread])
-         infoCache[thread] = info
-         guard thread == self.thread, self.info != info else { return }
-+        Diag.event("info", "\(self.info.map { "\($0)" } ?? "nil") => \(info)")
-         self.info = info
-     }
- 
 diff --git a/macos/Sources/Features/Studio/StudioStore.swift b/macos/Sources/Features/Studio/StudioStore.swift
-index 9c849f05b..b2b0005e2 100644
+index 9c849f05b..126c88eb6 100644
 --- a/macos/Sources/Features/Studio/StudioStore.swift
 +++ b/macos/Sources/Features/Studio/StudioStore.swift
 @@ -143,6 +143,7 @@ final class StudioStore {
      func receive(_ updates: [Update]) {
          ticks += 1
          appliedUpdates += updates.count
-+        Diag.event("core", updates.map { String(String(describing: $0).prefix(34)) }.joined(separator: " | "))
++        Diag.event("core", "\(updates.count)")
          for update in updates {
              apply(update)
          }
