@@ -913,7 +913,7 @@ index cef8f9dc4..f82319985 100644
  
      private func caretMoved(text: String, caret: Int) {
 diff --git a/macos/Sources/Features/Conversation/ConversationView.swift b/macos/Sources/Features/Conversation/ConversationView.swift
-index 918b7f017..169cfeb75 100644
+index 918b7f017..e9d0bc530 100644
 --- a/macos/Sources/Features/Conversation/ConversationView.swift
 +++ b/macos/Sources/Features/Conversation/ConversationView.swift
 @@ -155,9 +155,19 @@ struct ProjectMenu: View {
@@ -969,7 +969,7 @@ index 918b7f017..169cfeb75 100644
              .frame(width: parked?.size.width, height: parked?.size.height)
              .safeAreaPadding(.bottom, parked?.composer ?? 0)
 -            .onGeometryChange(for: SlotSpace.self, of: SlotSpace.init) { [shown, current] space in
-+            .onGeometryChange(for: SlotSpace.self, of: { SlotSpace($0) }) { [shown, current] space in
++            .onGeometryChange(for: SlotSpace.self) { SlotSpace($0) } action: { [shown, current] space in
                  if current {
                      shown.last = space
                  }
