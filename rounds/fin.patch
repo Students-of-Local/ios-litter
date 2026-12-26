@@ -1,0 +1,87 @@
+diff --git a/macos/Sources/Features/Conversation/ConversationView.swift b/macos/Sources/Features/Conversation/ConversationView.swift
+index e9d0bc530..1c98bba3d 100644
+--- a/macos/Sources/Features/Conversation/ConversationView.swift
++++ b/macos/Sources/Features/Conversation/ConversationView.swift
+@@ -158,8 +158,8 @@ struct ProjectMenu: View {
+ private final class BuiltTimelines {
+     private var ids: [String] = []
+ 
+-    func keep(_ timelines: [Timeline], shown: String?) -> [Timeline] {
+-        let kept = timelines.filter { $0.id == shown || ids.contains($0.id) }
++    func keep(_ timelines: [Timeline], shown: String?, next: String) -> [Timeline] {
++        let kept = timelines.filter { $0.id == shown || $0.id == next || ids.contains($0.id) }
+         ids = kept.map(\.id)
+         return kept
+     }
+@@ -175,12 +175,17 @@ private struct ConversationColumn: View {
+         let timelines = store.conversation.timelines
+         let shown = store.conversation.selectedID.flatMap { selected in timelines.first { $0.thread == selected }?.id }
+         ZStack {
+-            ForEach(built.keep(timelines, shown: shown)) { timeline in
++            ForEach(built.keep(timelines, shown: shown, next: store.conversation.nextDraft)) { timeline in
+                 TimelineSlot(store: store, width: width, thread: timeline.thread, current: timeline.id == shown)
+                     .equatable()
+                     .zIndex(timeline.id == shown ? 1 : 0)
+             }
+         }
++        .task(id: shown) {
++            guard shown == nil else { return }
++            await Idle.nextRefresh()
++            store.conversation.prepareTimeline()
++        }
+         .environment(\.timeFormat, settings?.timeFormat ?? .locale)
+         .mask {
+             VStack(spacing: 0) {
+diff --git a/macos/Sources/Features/Studio/ConversationStore.swift b/macos/Sources/Features/Studio/ConversationStore.swift
+index ffedeba25..a785d3159 100644
+--- a/macos/Sources/Features/Studio/ConversationStore.swift
++++ b/macos/Sources/Features/Studio/ConversationStore.swift
+@@ -80,6 +80,7 @@ final class ConversationStore {
+     private(set) var focusedPending: String?
+     @ObservationIgnored var pendingsChanged: (() -> Void)?
+     @ObservationIgnored private(set) var aliases: [String: String] = [:]
++    @ObservationIgnored private(set) var nextDraft = UUID().uuidString
+ 
+     var pending: PendingStart? {
+         focusedPending.flatMap(pendingStart)
+@@ -361,6 +362,10 @@ final class ConversationStore {
+         }
+     }
+ 
++    func prepareTimeline() {
++        keepTimeline(nextDraft)
++    }
++
+     private func handTimeline(of draft: String, to thread: String) {
+         timelineUse = timelineUse.map { $0 == draft ? thread : $0 }
+         timelines = timelines.map { $0.thread == draft ? Timeline(id: $0.id, thread: thread) : $0 }
+@@ -852,7 +857,8 @@ final class ConversationStore {
+                 queued = pendings[index].queued
+                 return
+             }
+-            let id = UUID().uuidString
++            let id = nextDraft
++            nextDraft = UUID().uuidString
+             let model = currentModel(settings: settings)
+             let options = ThreadSettings(
+                 provider: model?.provider,
+@@ -974,9 +980,17 @@ final class ConversationStore {
+     }
+ 
+     private func begin(_ start: PendingStart) {
+-        pendings.insert(start, at: 0)
+-        show(start)
++        var resting = start
++        resting.info.busy = false
++        pendings.insert(resting, at: 0)
++        show(resting)
+         pendingsChanged?()
++        Task {
++            await Idle.nextRefresh()
++            guard let index = pendingIndex(start.draft), case .launching = pendings[index].phase else { return }
++            pendings[index].info.busy = true
++            publishPending(pendings[index])
++        }
+     }
+ 
+     private func show(_ start: PendingStart) {
