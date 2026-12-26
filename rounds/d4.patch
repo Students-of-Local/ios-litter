@@ -1255,7 +1255,7 @@ index 0b28cf9de..068f0bfb6 100644
                  _ = try await deliver(text, project, thread, send)
 diff --git a/macos/Sources/App/Stress/ViewLab.swift b/macos/Sources/App/Stress/ViewLab.swift
 new file mode 100644
-index 000000000..10913baeb
+index 000000000..8459b21cd
 --- /dev/null
 +++ b/macos/Sources/App/Stress/ViewLab.swift
 @@ -0,0 +1,101 @@
@@ -1281,7 +1281,7 @@ index 000000000..10913baeb
 +        ("symbol icon", { _ in AnyView(Image(systemName: "bolt").icon(.inline, .primary)) }),
 +        ("symbol icon hidden", { _ in AnyView(Image(systemName: "bolt").icon(.inline).opacity(0).accessibilityHidden(true)) }),
 +        ("row", { AnyView(row($0)) }),
-+        ("row vstack", { AnyView(VStack(alignment: .leading, spacing: 1) { row($0) }) }),
++        ("row vstack", { i in AnyView(VStack(alignment: .leading, spacing: 1) { row(i) }) }),
 +        ("row help", { AnyView(row($0).help("help text")) }),
 +        ("row onHover", { AnyView(row($0).onHover { _ in }) }),
 +        ("row continuousHover", { AnyView(row($0).onContinuousHover { _ in }) }),
